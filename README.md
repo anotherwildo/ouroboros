@@ -36,7 +36,15 @@ is recording, dubbing, playing or stopped.
 
 ## Install
 
-From the release zip, unzip it and run `./install.sh`. From the source, run
+**Fedora** (Copr): `sudo dnf copr enable anotherwildo/apps && sudo dnf install ouroboros`
+
+**Debian 13 / Ubuntu 26.04** (after adding the
+[apt repository](https://github.com/anotherwildo/Packages#install)): `sudo apt install ouroboros`
+
+**Arch** (AUR): `yay -S ouroboros`
+
+These packages update with the rest of your system. Or, from the
+[release zip](https://github.com/anotherwildo/ouroboros/releases), unzip it and run `./install.sh`. From the source, run
 `./install.sh`; it builds first, which needs `sudo dnf install cargo alsa-lib-devel`.
 
 This installs:
