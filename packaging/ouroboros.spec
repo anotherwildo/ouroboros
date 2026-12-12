@@ -1,0 +1,73 @@
+# Ouroboros: the app plus the CLAP and VST3 plugins. Built on Fedora Copr from
+# a source RPM made by .copr/Makefile, which also bundles the Rust crates
+# (Source1) so the build itself needs no network. Version from Cargo.toml.
+%global fallback_version 0.1.0
+%global debug_package %{nil}
+
+Name:           ouroboros
+Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
+Release:        1%{?dist}
+Summary:        Six-track live looper (RC-600 style) for the Morningstar MC6 Pro
+
+License:        GPL-3.0-or-later
+URL:            https://github.com/anotherwildo/ouroboros
+Source0:        %{name}-%{version}.tar.gz
+Source1:        %{name}-vendor-%{version}.tar.xz
+
+ExclusiveArch:  x86_64
+BuildRequires:  cargo
+BuildRequires:  rust
+BuildRequires:  gcc
+BuildRequires:  pkgconfig(alsa)
+BuildRequires:  pkgconfig(x11)
+BuildRequires:  pkgconfig(x11-xcb)
+BuildRequires:  pkgconfig(xcb)
+BuildRequires:  pkgconfig(gl)
+BuildRequires:  pkgconfig(wayland-client)
+BuildRequires:  desktop-file-utils
+Requires:       pipewire-jack-audio-connection-kit
+
+%description
+Ouroboros is a six-track live looper in the style of the BOSS RC-600, as a
+standalone app and as CLAP and VST3 plugins for Bitwig Studio and other DAWs.
+It writes a ready-made bank to a Morningstar MC6 Pro and shows each track's
+state on the switch lights. It has quantized recording locked to the DAW, its
+own clock or MIDI clock, undo/redo, track and input effects, a rhythm guide
+built on BeatPad's drum engine, and 99 memories.
+
+%prep
+%autosetup -n %{name}-%{version}
+tar -xJf %{SOURCE1}
+cat vendor-config.toml >> .cargo/config.toml
+
+%build
+export CARGO_HOME=$PWD/.cargo-home
+cargo build --release --offline --frozen
+
+%install
+install -Dpm 0755 target/release/ouroboros %{buildroot}%{_bindir}/ouroboros
+install -Dpm 0755 target/release/libouroboros.so %{buildroot}%{_prefix}/lib/clap/Ouroboros.clap
+mkdir -p %{buildroot}%{_prefix}/lib/vst3/Ouroboros.vst3/Contents/x86_64-linux
+ln -s ../../../../clap/Ouroboros.clap \
+    %{buildroot}%{_prefix}/lib/vst3/Ouroboros.vst3/Contents/x86_64-linux/Ouroboros.so
+install -Dpm 0644 data/ouroboros.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/ouroboros.svg
+desktop-file-install --dir=%{buildroot}%{_datadir}/applications data/ouroboros.desktop
+
+%check
+export CARGO_HOME=$PWD/.cargo-home
+cargo test --release --offline --frozen --lib
+
+%files
+%license LICENSE
+%doc README.md docs/MC6-PRO.md
+%{_bindir}/ouroboros
+%dir %{_prefix}/lib/clap
+%{_prefix}/lib/clap/Ouroboros.clap
+%dir %{_prefix}/lib/vst3
+%{_prefix}/lib/vst3/Ouroboros.vst3
+%{_datadir}/applications/ouroboros.desktop
+%{_datadir}/icons/hicolor/scalable/apps/ouroboros.svg
+
+%changelog
+* Sat Dec 12 2026 anotherwildo - 0.1.0-1
+- First release

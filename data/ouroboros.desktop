@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ouroboros
+GenericName=Live looper
+Comment=Six-track live looper for the Morningstar MC6 Pro
+Exec=ouroboros
+Icon=ouroboros
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=looper;loop;rc-600;rc-505;morningstar;mc6;

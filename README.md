@@ -1,0 +1,130 @@
+# Ouroboros
+
+A six-track live looper for Linux in the style of the BOSS RC-600. It works as an
+**app** and as a **CLAP / VST3 plugin** for Bitwig and other DAWs. It's built to
+be played with your feet from a **Morningstar MC6 Pro**: it can write a
+ready-made bank to the MC6 Pro, and the switch lights show whether each track
+is recording, dubbing, playing or stopped.
+
+![Ouroboros](docs/screenshot.png)
+
+## What it does
+
+- **Six stereo tracks.** Each press goes record → overdub → play (or
+  record → play → overdub). You get undo/redo, reverse, one-shot, level and pan,
+  and overdub or replace dubbing. Start can be immediate or a fade-in. Stop can
+  be immediate, a fade-out, or at the end of the loop.
+- **Everything locked to one clock.** The clock can be Bitwig's transport, its
+  own internal clock, or MIDI clock from BeatPad or other gear. With the
+  internal clock, the first loop sets the tempo. Presses are quantized to the
+  measure or the beat. A loop's length can be Auto (whole measures), Free, or
+  a fixed 1–32 measures, after which recording stops on its own.
+- **Play modes.** In Multi mode tracks play together; in Single mode one track
+  plays at a time. You also get all start/stop, auto rec (recording starts when
+  you play) and a one-measure count-in.
+- **Effects.** One input FX and an FX on each track: low-, high- and band-pass
+  filters, isolator, phaser, flanger, chorus, tremolo, slicer, delay, tape
+  echo, reverb, beat repeat, pitch shift, octave, distortion, lo-fi and
+  compressor. Tremolo, slicer, delay and beat repeat follow the tempo.
+- **Rhythm guide.** This is BeatPad's drum engine, with 12 guide beats
+  (metronome, rock, pop, funk, hip-hop, four on the floor, shuffle, half-time,
+  bossa, one drop, waltz, drum & bass). It plays BeatPad's kits, including any
+  you saved in BeatPad, and it can open a BeatPad project to use its patterns.
+- **99 memories.** Each one holds all six loops, their settings and the
+  tempo. Step through them from the MC6 Pro.
+- **MIDI clock in and out.** Ouroboros and BeatPad can follow each other.
+
+## Install
+
+From the release zip, unzip it and run `./install.sh`. From the source, run
+`./install.sh`; it builds first, which needs `sudo dnf install cargo alsa-lib-devel`.
+
+This installs:
+
+- the app, as **Ouroboros** in your app menu (`~/.local/bin/ouroboros`)
+- `Ouroboros.clap` in `~/.clap` and `Ouroboros.vst3` in `~/.vst3`
+
+The app uses JACK for audio, which PipeWire provides on Fedora (the
+`pipewire-jack-audio-connection-kit` package, normally already installed). It
+records from your default input. To use other inputs, run
+`ouroboros --connect-jack-inputs 'device:capture_1,device:capture_2'` or
+connect it in qpwgraph.
+
+## In Bitwig
+
+1. Put **Ouroboros** on an audio track whose input is your guitar, mic or
+   synth, and turn on the track's monitoring.
+2. Set **Clock** to *Bitwig / DAW* (the default in the plugin). Loops lock to
+   Bitwig's tempo and restart with its transport. Even when Bitwig is stopped,
+   the looper keeps running at Bitwig's tempo.
+3. The MC6 Pro connects to the plugin directly. Leave it **off** as a
+   controller in Bitwig's settings, or switch the plugin to "take the
+   footswitch MIDI from the DAW track" under *MC6 Pro & MIDI*.
+
+The plugin's settings are saved with your Bitwig project. Save the loops
+themselves to a **memory** (*Write*), because loops are not stored in the
+Bitwig project.
+
+## The MC6 Pro
+
+Plug the MC6 Pro in over USB. Ouroboros finds it on its own and shows
+*Connected* under **MC6 Pro & MIDI**.
+
+**Load the bank.** On the MC6 Pro, go to an empty bank. Then, in
+Ouroboros, choose **Write the looper bank to the MC6 Pro… → Write it**. This
+writes 24 switches over 4 pages into that bank. Move between pages with
+**E+F** (next page) and **D+E** (previous page), the MC6 Pro's default
+two-switch presses.
+
+| Page | A–F (press) | Hold |
+|---|---|---|
+| 1 Tracks | Rec / Dub / Play track 1–6 | Undo / redo that track |
+| 2 Stop | Stop track 1–6 | Clear that track |
+| 3 Control | All start/stop · Undo/redo last · Rhythm · Tap tempo · Memory − · Memory + | — |
+| 4 Track FX | Track FX 1–6 on/off | — |
+
+**Lights.** On page 1, red means recording, yellow overdubbing, green playing
+and white stopped. A light blinks while a press waits for the next measure.
+Page 2 is red for tracks that have a loop, page 3 shows the rhythm and
+all-play state, and page 4 lights each track FX that's on.
+
+Every switch sends a CC on channel 16 (CC 20–25 rec/play, 30–35 stop/clear,
+40–45 undo, 50–55 FX, 60–71 control). You can program another controller by
+hand from [docs/MC6-PRO.md](docs/MC6-PRO.md), or use **Learn** in the MIDI map
+to use any switch for any action. Other Morningstar controllers (MC6 MkII,
+MC8) get on/off lights instead of colours ("Switch lights" setting).
+
+> Morningstar marks its SysEx documentation as a work in progress. The lights
+> and bank writing follow that documentation, but they haven't been tested on
+> every firmware. If something looks off, set *Switch lights* to *Off* and
+> program the bank in the Morningstar Editor from the table in docs/MC6-PRO.md.
+
+## With BeatPad
+
+- **In Bitwig**, both plugins follow Bitwig, so they're already in sync.
+- **As apps**, open *Clock & sync*:
+  - **Follow BeatPad** makes the loops follow BeatPad's tempo and play/stop.
+    BeatPad sends clock while it plays.
+  - **BeatPad follows the looper** sends Ouroboros's clock to BeatPad. Also
+    turn on *Settings → Follow MIDI clock* in BeatPad.
+- The **rhythm guide** plays BeatPad's kits and can open BeatPad projects.
+
+## Memories
+
+Memories are saved in `~/.local/share/ouroboros/memories/01` … `99`, as
+32-bit WAV files (one per track) plus `memory.json`, so you can open the loops
+in Bitwig or Audacity. Choosing an empty memory clears the tracks, like on the
+RC-600.
+
+## Building
+
+    cargo xtask bundle ouroboros --release   # app, CLAP and VST3 in target/bundled
+    cargo test --release --lib
+
+It's written in Rust with [nih-plug](https://github.com/robbert-vdh/nih-plug)
+and egui. Footswitch input, the lights and MIDI clock go through the ALSA
+sequencer, so they work the same in the app and the plugin.
+
+## License
+
+GPL-3.0-or-later. The rhythm guide uses BeatPad's engine and sounds (also GPL).
