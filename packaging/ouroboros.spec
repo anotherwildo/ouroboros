@@ -1,6 +1,7 @@
 # Ouroboros: the app plus the CLAP and VST3 plugins. Built on Fedora Copr from
-# a source RPM made by .copr/Makefile, which also bundles the Rust crates
-# (Source1) so the build itself needs no network. Version from Cargo.toml.
+# a source RPM made by .copr/Makefile. The build downloads the Rust crates
+# pinned in Cargo.lock, so it runs with networking on (copr-cli --enable-net on):
+# nih-plug pins two revisions of baseview, which `cargo vendor` can't bundle.
 %global fallback_version 0.1.0
 %global debug_package %{nil}
 
@@ -12,7 +13,6 @@ Summary:        Six-track live looper (RC-600 style) for the Morningstar MC6 Pro
 License:        GPL-3.0-or-later
 URL:            https://github.com/anotherwildo/ouroboros
 Source0:        %{name}-%{version}.tar.gz
-Source1:        %{name}-vendor-%{version}.tar.xz
 
 ExclusiveArch:  x86_64
 BuildRequires:  cargo
@@ -38,12 +38,10 @@ built on BeatPad's drum engine, and 99 memories.
 
 %prep
 %autosetup -n %{name}-%{version}
-tar -xJf %{SOURCE1}
-cat vendor-config.toml >> .cargo/config.toml
 
 %build
 export CARGO_HOME=$PWD/.cargo-home
-cargo build --release --offline --frozen
+cargo build --release --locked
 
 %install
 install -Dpm 0755 target/release/ouroboros %{buildroot}%{_bindir}/ouroboros
@@ -56,7 +54,7 @@ desktop-file-install --dir=%{buildroot}%{_datadir}/applications data/ouroboros.d
 
 %check
 export CARGO_HOME=$PWD/.cargo-home
-cargo test --release --offline --frozen --lib
+cargo test --release --locked --lib
 
 %files
 %license LICENSE

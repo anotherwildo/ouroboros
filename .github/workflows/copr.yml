@@ -33,4 +33,4 @@ jobs:
           copr-cli buildscm "$COPR_PROJECT" \
             --clone-url "https://github.com/${GITHUB_REPOSITORY}.git" \
             --commit "${GITHUB_SHA}" --spec packaging/ouroboros.spec \
-            --method make_srpm --nowait
+            --method make_srpm --enable-net on --nowait
