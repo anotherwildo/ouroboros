@@ -127,9 +127,6 @@ pub struct OuroborosParams {
 
     #[persist = "state"]
     state: StateField,
-
-    #[id = "master"]
-    pub master: FloatParam,
 }
 
 pub struct Ouroboros {
@@ -164,11 +161,6 @@ impl Default for Ouroboros {
         let params = Arc::new(OuroborosParams {
             editor_state: EguiState::from_size(gui::WIDTH, gui::HEIGHT),
             state: StateField(shared.clone()),
-            master: FloatParam::new("Master", 1.0, FloatRange::Linear { min: 0.0, max: 1.5 })
-                .with_smoother(SmoothingStyle::Linear(20.0))
-                .with_unit(" %")
-                .with_value_to_string(formatters::v2s_f32_percentage(0))
-                .with_string_to_value(formatters::s2v_f32_percentage()),
         });
         Self { params, shared, follower: ClockFollower::default(), was_running: false }
     }
@@ -275,11 +267,6 @@ impl Plugin for Ouroboros {
             main_output_channels: NonZeroU32::new(2),
             ..AudioIOLayout::const_default()
         },
-        AudioIOLayout {
-            main_input_channels: NonZeroU32::new(1),
-            main_output_channels: NonZeroU32::new(2),
-            ..AudioIOLayout::const_default()
-        },
     ];
 
     const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
@@ -324,7 +311,6 @@ impl Plugin for Ouroboros {
                 }
             }
         }
-        let master = self.params.master.smoothed.next_step(n as u32);
 
         let mut l = self.shared.looper.lock();
         midi.take_actions(|a| l.action(a));
@@ -337,10 +323,6 @@ impl Plugin for Ouroboros {
         if chans.len() >= 2 {
             let (a, b) = chans.split_at_mut(1);
             l.process(a[0], b[0], ext);
-            for (x, y) in a[0].iter_mut().zip(b[0].iter_mut()) {
-                *x *= master;
-                *y *= master;
-            }
         } else if let Some(c) = chans.first_mut() {
             let mut r = c.to_vec();
             l.process(c, &mut r, ext);
