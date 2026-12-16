@@ -2,7 +2,7 @@
 # a source RPM made by .copr/Makefile. The build downloads the Rust crates
 # pinned in Cargo.lock, so it runs with networking on (copr-cli --enable-net on):
 # nih-plug pins two revisions of baseview, which `cargo vendor` can't bundle.
-%global fallback_version 0.1.0
+%global fallback_version 0.1.2
 %global debug_package %{nil}
 
 Name:           ouroboros
@@ -68,5 +68,17 @@ cargo test --release --locked --lib
 %{_datadir}/icons/hicolor/scalable/apps/ouroboros.svg
 
 %changelog
+* Tue Dec 15 2026 anotherwildo - 0.1.2-1
+- Waveform panel: see all six loops, select, trim, fade, normalize, reverse and more
+- Import WAV files onto tracks; export loops, all loops or a mixdown
+- Record a whole performance to a WAV file
+- Mono input options (input 1, input 2, or both mixed)
+- Any MIDI controller: CCs, notes, program changes, toggle switches, knobs and
+  pedals for levels, and button lights on other controllers
+
+* Tue Dec 15 2026 anotherwildo - 0.1.1-1
+- Fix a crash in Bitwig when opening the plugin (no sRGB framebuffer needed)
+- Fix the audio port layout and state reloading flagged by clap-validator
+
 * Sat Dec 12 2026 anotherwildo - 0.1.0-1
 - First release

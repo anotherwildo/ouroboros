@@ -3,6 +3,7 @@
 //! Morningstar MC6 Pro (or any MIDI footswitch).
 
 pub mod beatpad;
+pub mod edit;
 pub mod fx;
 mod gui;
 pub mod looper;
@@ -127,9 +128,6 @@ pub struct OuroborosParams {
 
     #[persist = "state"]
     state: StateField,
-
-    #[id = "master"]
-    pub master: FloatParam,
 }
 
 pub struct Ouroboros {
@@ -164,11 +162,6 @@ impl Default for Ouroboros {
         let params = Arc::new(OuroborosParams {
             editor_state: EguiState::from_size(gui::WIDTH, gui::HEIGHT),
             state: StateField(shared.clone()),
-            master: FloatParam::new("Master", 1.0, FloatRange::Linear { min: 0.0, max: 1.5 })
-                .with_smoother(SmoothingStyle::Linear(20.0))
-                .with_unit(" %")
-                .with_value_to_string(formatters::v2s_f32_percentage(0))
-                .with_string_to_value(formatters::s2v_f32_percentage()),
         });
         Self { params, shared, follower: ClockFollower::default(), was_running: false }
     }
@@ -275,11 +268,6 @@ impl Plugin for Ouroboros {
             main_output_channels: NonZeroU32::new(2),
             ..AudioIOLayout::const_default()
         },
-        AudioIOLayout {
-            main_input_channels: NonZeroU32::new(1),
-            main_output_channels: NonZeroU32::new(2),
-            ..AudioIOLayout::const_default()
-        },
     ];
 
     const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
@@ -318,16 +306,25 @@ impl Plugin for Ouroboros {
         let midi = self.shared.midi.clone();
         let direct = midi.settings.try_lock().map(|s| s.direct).unwrap_or(true);
         while let Some(ev) = ctx.next_event() {
-            if let NoteEvent::MidiCC { channel, cc, value, .. } = ev {
-                if !direct {
-                    midi.host_cc(channel + 1, cc, (value * 127.0).round() as u8);
+            if direct {
+                continue;
+            }
+            match ev {
+                NoteEvent::MidiCC { channel, cc, value, .. } => {
+                    midi.host_msg(mc6::Kind::Cc, channel + 1, cc, (value * 127.0).round() as u8)
                 }
+                NoteEvent::NoteOn { channel, note, velocity, .. } => {
+                    midi.host_msg(mc6::Kind::Note, channel + 1, note, (velocity * 127.0).round().max(1.0) as u8)
+                }
+                NoteEvent::MidiProgramChange { channel, program, .. } => {
+                    midi.host_msg(mc6::Kind::Program, channel + 1, program, 127)
+                }
+                _ => {}
             }
         }
-        let master = self.params.master.smoothed.next_step(n as u32);
 
         let mut l = self.shared.looper.lock();
-        midi.take_actions(|a| l.action(a));
+        midi.take_actions(|a, v| l.control(a, v));
         let ext = match l.cfg.clock {
             ClockSource::Host => host,
             ClockSource::MidiClock => self.follower.next(midi.clock(), n, sr),
@@ -337,10 +334,6 @@ impl Plugin for Ouroboros {
         if chans.len() >= 2 {
             let (a, b) = chans.split_at_mut(1);
             l.process(a[0], b[0], ext);
-            for (x, y) in a[0].iter_mut().zip(b[0].iter_mut()) {
-                *x *= master;
-                *y *= master;
-            }
         } else if let Some(c) = chans.first_mut() {
             let mut r = c.to_vec();
             l.process(c, &mut r, ext);

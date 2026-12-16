@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "ouroboros"
-version = "0.1.0"
+version = "0.1.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "A six-track live looper (RC-600 style) as an app and a CLAP/VST3 plugin, built for the Morningstar MC6 Pro"
@@ -30,3 +30,9 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "a
 [profile.release]
 lto = "thin"
 strip = "symbols"
+
+# nih_plug_egui from nih-plug, with one change: it doesn't ask for an sRGB
+# framebuffer. Where the GPU driver offers none, baseview panics while opening
+# the window, which crashed Bitwig. See patches/README.md.
+[patch."https://github.com/robbert-vdh/nih-plug.git"]
+nih_plug_egui = { path = "patches/nih_plug_egui" }

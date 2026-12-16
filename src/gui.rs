@@ -3,6 +3,7 @@
 
 use crate::fx::{FxKind, FxSettings};
 use crate::looper::*;
+use crate::edit::{self, Edit};
 use crate::mc6::{self, PAGE_NAMES};
 use crate::midi_io::FeedbackMode;
 use crate::rhythm::{self, RhythmSettings};
@@ -15,7 +16,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 pub const WIDTH: u32 = 1240;
-pub const HEIGHT: u32 = 800;
+pub const HEIGHT: u32 = 1010;
 
 const BG: Color32 = Color32::from_rgb(0x15, 0x16, 0x1a);
 const PANEL: Color32 = Color32::from_rgb(0x20, 0x22, 0x28);
@@ -38,9 +39,22 @@ enum Tab {
     Clock,
 }
 
+/// A track's waveform, cached until the audio changes.
+#[derive(Default)]
+struct Wave {
+    version: u32,
+    len: usize,
+    peaks: Vec<(f32, f32)>,
+    at: Option<std::time::Instant>,
+}
+
 #[derive(Default)]
 struct Ui {
     tab: Tab,
+    waves: [Wave; N_TRACKS],
+    /// Selected part of each loop (fractions 0..1).
+    sel: [Option<(f32, f32)>; N_TRACKS],
+    drag_from: Option<(usize, f32)>,
     peaks: [f32; N_TRACKS],
     in_peak: f32,
     out_peak: f32,
@@ -65,6 +79,7 @@ pub fn create(sh: Arc<Shared>, state: Arc<EguiState>) -> Option<Box<dyn Editor>>
                 st.out_peak = (st.out_peak * 0.85).max(o);
             }
             egui::TopBottomPanel::top("top").frame(frame(PANEL)).show(ctx, |ui| top_bar(ui, &sh, st));
+            egui::TopBottomPanel::top("waves").frame(frame(BG)).show(ctx, |ui| waves(ui, &sh, st));
             egui::TopBottomPanel::bottom("status").frame(frame(PANEL)).show(ctx, |ui| status_bar(ui, &sh));
             egui::TopBottomPanel::bottom("tabs").frame(frame(PANEL)).exact_height(215.0).show(ctx, |ui| tabs(ui, &sh, st));
             egui::CentralPanel::default().frame(frame(BG)).show(ctx, |ui| tracks(ui, &sh, st));
@@ -223,6 +238,22 @@ fn top_bar(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
         if toggle(ui, l.cfg.monitor_input, "MONITOR", PLAY).on_hover_text("Hear the input through the looper").clicked() {
             l.cfg.monitor_input = !l.cfg.monitor_input;
         }
+        egui::ComboBox::from_id_salt("inmode")
+            .width(110.0)
+            .selected_text(match l.cfg.input_mode {
+                InputMode::Stereo => "In: stereo",
+                InputMode::Left => "In: input 1",
+                InputMode::Right => "In: input 2",
+                InputMode::Mix => "In: 1+2 mono",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut l.cfg.input_mode, InputMode::Stereo, "Stereo (inputs 1 and 2)");
+                ui.selectable_value(&mut l.cfg.input_mode, InputMode::Left, "Mono: input 1 (guitar, mic)");
+                ui.selectable_value(&mut l.cfg.input_mode, InputMode::Right, "Mono: input 2");
+                ui.selectable_value(&mut l.cfg.input_mode, InputMode::Mix, "Mono: inputs 1 and 2 mixed");
+            })
+            .response
+            .on_hover_text("How the two input channels are recorded");
     });
     ui.add_space(3.0);
     ui.horizontal(|ui| {
@@ -485,7 +516,7 @@ fn fx_editor(ui: &mut egui::Ui, fx: &mut FxSettings, id: (&str, usize), w: f32, 
 
 fn tabs(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
     ui.horizontal(|ui| {
-        for (t, name) in [(Tab::Rhythm, "Rhythm guide"), (Tab::InputFx, "Input FX"), (Tab::Controller, "MC6 Pro & MIDI"), (Tab::Clock, "Clock & sync")] {
+        for (t, name) in [(Tab::Rhythm, "Rhythm guide"), (Tab::InputFx, "Input FX"), (Tab::Controller, "MIDI controllers"), (Tab::Clock, "Clock & sync")] {
             if toggle(ui, st.tab == t, name, GOLD).clicked() {
                 st.tab = t;
             }
@@ -594,15 +625,52 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
         if let Some(e) = &status.error {
             ui.colored_label(REC, e);
         }
+        if let Some(m) = &status.last_message {
+            ui.label(RichText::new(format!("Last MIDI message: {m}")).small().color(DIM));
+        }
+        let mut s = midi.settings.lock();
+        let before = s.clone();
+        ui.label(RichText::new("MIDI controllers").strong());
+        ui.label(RichText::new("Tick each device to play the looper from. Then use Learn on the right.").small().color(DIM));
+        let mc6_name = status.controller.clone().unwrap_or_default();
+        for p in status.ports_in.iter().filter(|p| !p.starts_with("BeatPad:") && !p.ends_with("clock out")) {
+            let mut on = s.controllers.contains(p);
+            let is_mc6 = !mc6_name.is_empty() && p.starts_with(&mc6_name);
+            ui.horizontal(|ui| {
+                if is_mc6 {
+                    ui.add_enabled(false, egui::Checkbox::new(&mut true, p.as_str())).on_disabled_hover_text("The MC6 Pro is connected on its own");
+                    ui.label(RichText::new("MC6 Pro").small().color(PLAY));
+                } else if ui.checkbox(&mut on, p.as_str()).changed() {
+                    if on {
+                        s.controllers.push(p.clone());
+                    } else {
+                        s.controllers.retain(|x| x != p);
+                    }
+                }
+                if status.others.contains(p) {
+                    ui.label(RichText::new("connected").small().color(PLAY));
+                }
+            });
+        }
+        if status.ports_in.is_empty() {
+            ui.label(RichText::new("No MIDI devices found.").color(DIM));
+        }
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut s.lights, "Light their buttons").on_hover_text("Sends each mapped button a value for its track's state");
+            if s.lights {
+                let led = &mut s.led;
+                for (label, v) in [("off", &mut led.off), ("rec", &mut led.rec), ("dub", &mut led.dub), ("play", &mut led.play), ("stop", &mut led.stopped)] {
+                    ui.label(RichText::new(label).small().color(DIM));
+                    ui.add(egui::DragValue::new(v).range(0..=127));
+                }
+            }
+        });
+        ui.separator();
+        ui.label(RichText::new("Morningstar MC6 Pro").strong());
         match &status.controller {
             Some(n) => ui.colored_label(PLAY, format!("Connected: {n}")),
             None => ui.colored_label(DIM, "No MC6 Pro found (plug it in over USB)"),
         };
-        if let Some(m) = &status.last_message {
-            ui.label(RichText::new(format!("Last message: {m}")).small().color(DIM));
-        }
-        let mut s = midi.settings.lock();
-        let before = s.clone();
         ui.horizontal(|ui| {
             ui.label("Device name contains");
             ui.add(egui::TextEdit::singleline(&mut s.controller).desired_width(90.0));
@@ -610,8 +678,8 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
             ui.add(egui::DragValue::new(&mut s.channel).range(1..=16));
         });
         if !standalone {
-            ui.checkbox(&mut s.direct, "Connect to the MC6 Pro directly")
-                .on_hover_text("Off: take the footswitch MIDI from the DAW track instead");
+            ui.checkbox(&mut s.direct, "Connect to controllers directly")
+                .on_hover_text("Off: take controller MIDI from the DAW track instead (route it to this track in Bitwig)");
         }
         ui.horizontal(|ui| {
             ui.label("Switch lights");
@@ -678,24 +746,44 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
         });
         let learning = *midi.learn.lock();
         if let Some(a) = learning {
-            ui.colored_label(DUB, format!("Press a switch to use for “{}”…", a.label()));
+            ui.colored_label(DUB, format!("Press a button, pad or switch, or move a knob or pedal, for “{}”…", a.label()));
         }
+        ui.label(RichText::new("Any controller works: CCs, notes and program changes. Tick “toggle” for latching switches that send on/off on alternate presses.").small().color(DIM));
         let map = midi.mapping.lock().clone();
-        egui::Grid::new("map").striped(true).spacing([10.0, 2.0]).show(ui, |ui| {
+        let mut change: Option<(Action, Option<bool>)> = None;
+        egui::Grid::new("map").striped(true).spacing([8.0, 2.0]).show(ui, |ui| {
             for a in Action::all() {
                 ui.label(RichText::new(a.label()).small());
                 let b = map.binding(a);
-                ui.label(RichText::new(match b {
-                    Some(b) => format!("{} {} · ch {}", if b.note { "Note" } else { "CC" }, b.cc, if b.channel == 0 { "any".into() } else { b.channel.to_string() }),
-                    None => "—".into(),
-                }).small().color(DIM));
+                ui.label(RichText::new(b.map(|b| b.describe()).unwrap_or_else(|| "—".into())).small().color(DIM));
                 let on = learning == Some(a);
                 if toggle(ui, on, "Learn", DUB).clicked() {
                     *midi.learn.lock() = if on { None } else { Some(a) };
                 }
+                if let Some(b) = b {
+                    if !a.is_continuous() {
+                        let mut t = b.toggle;
+                        if ui.checkbox(&mut t, RichText::new("toggle").small()).changed() {
+                            change = Some((a, Some(t)));
+                        }
+                    } else {
+                        ui.label("");
+                    }
+                    if ui.small_button("x").on_hover_text("Remove").clicked() {
+                        change = Some((a, None));
+                    }
+                }
                 ui.end_row();
             }
         });
+        if let Some((a, c)) = change {
+            let mut m = midi.mapping.lock();
+            match c {
+                Some(t) => m.set_toggle(a, t),
+                None => m.unbind(a),
+            }
+            sh.touch();
+        }
     });
 }
 
@@ -793,6 +881,275 @@ fn clock_tab(ui: &mut egui::Ui, sh: &Arc<Shared>) {
             l.cfg.send_clock = true;
             if l.cfg.clock == ClockSource::MidiClock {
                 l.cfg.clock = ClockSource::Internal;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- waveforms
+
+fn waves(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("LOOPS").color(DIM));
+        let (recording, secs) = {
+            let l = sh.looper.lock();
+            (l.recorder.is_some(), l.recorder.as_ref().map(|r| r.seconds()).unwrap_or(0.0))
+        };
+        let rec_text = if recording { format!("STOP RECORDING  {}:{:02}", secs as u64 / 60, secs as u64 % 60) } else { "RECORD PERFORMANCE".into() };
+        if toggle(ui, recording, &rec_text, REC).on_hover_text("Record everything you hear (input, loops, effects, rhythm) to a WAV file").clicked() {
+            toggle_recording(sh);
+        }
+        if ui.button("Export all…").on_hover_text("Save each loop as its own WAV file").clicked() {
+            export_all(sh);
+        }
+        if ui.button("Export mixdown…").on_hover_text("All loops mixed to one WAV (levels and pans, no effects)").clicked() {
+            export_mixdown(sh);
+        }
+        if ui.button("Open folder").on_hover_text("Where recordings and exports go").clicked() {
+            let d = edit::default_dir();
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::process::Command::new("xdg-open").arg(d).spawn();
+        }
+        ui.label(RichText::new("Drag across a loop to select part of it, then use Edit.").small().color(DIM));
+    });
+    let w = ui.available_width();
+    for t in 0..N_TRACKS {
+        ui.horizontal(|ui| wave_row(ui, sh, st, t, w));
+    }
+}
+
+fn wave_row(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui, t: usize, w: f32) {
+    let h = 30.0;
+    let (v, len, version, sr) = {
+        let l = sh.looper.lock();
+        let tr = &l.tracks[t];
+        (l.views()[t], tr.len, tr.version, l.sample_rate())
+    };
+    ui.label(RichText::new(format!("{}", t + 1)).strong().color(state_color(v.state, v.resume)));
+    let wave_w = w - 205.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(wave_w, h), Sense::click_and_drag());
+    // refresh the cached peaks when the audio changed (or while dubbing)
+    let wv = &mut st.waves[t];
+    let busy = matches!(v.state, TState::Overdubbing);
+    let stale = wv.version != version || wv.len != len || (busy && wv.at.map(|a| a.elapsed().as_millis() > 300).unwrap_or(true));
+    if stale {
+        let l = sh.looper.lock();
+        let tr = &l.tracks[t];
+        wv.peaks = edit::peaks(|f| tr.sample(f), tr.len, (wave_w as usize).max(1));
+        wv.version = version;
+        wv.len = len;
+        wv.at = Some(std::time::Instant::now());
+    }
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(4), CARD);
+    let col = if v.state == TState::Empty { DIM } else { state_color(v.state, v.resume) };
+    if len > 0 {
+        let mid = rect.center().y;
+        let n = wv.peaks.len().max(1);
+        for (i, (lo, hi)) in wv.peaks.iter().enumerate() {
+            let x = rect.left() + i as f32 * rect.width() / n as f32;
+            let y0 = mid - hi.clamp(-1.0, 1.0) * h * 0.48;
+            let y1 = mid - lo.clamp(-1.0, 1.0) * h * 0.48;
+            p.line_segment([egui::pos2(x, y0), egui::pos2(x, y1.max(y0 + 1.0))], Stroke::new(1.0_f32, col.gamma_multiply(0.85)));
+        }
+        if let Some((a, b)) = st.sel[t] {
+            let (a, b) = (a.min(b), a.max(b));
+            let r = egui::Rect::from_min_max(egui::pos2(rect.left() + a * rect.width(), rect.top()), egui::pos2(rect.left() + b * rect.width(), rect.bottom()));
+            p.rect_filled(r, CornerRadius::ZERO, GOLD.gamma_multiply(0.25));
+        }
+        if matches!(v.state, TState::Playing | TState::Overdubbing) {
+            let x = rect.left() + v.phase * rect.width();
+            p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], Stroke::new(2.0_f32, Color32::WHITE));
+        }
+        p.text(rect.right_top() + Vec2::new(-4.0, 2.0), egui::Align2::RIGHT_TOP, format!("{:.1} s", len as f64 / sr), egui::FontId::proportional(10.0), DIM);
+    } else {
+        let msg = if v.state == TState::Recording { "recording…" } else { "empty — record, or import a WAV" };
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(11.0), DIM);
+    }
+    // selection by dragging
+    let frac = |x: f32| ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+    if resp.drag_started() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            st.drag_from = Some((t, frac(pos.x)));
+        }
+    }
+    if resp.dragged() {
+        if let (Some((dt, a)), Some(pos)) = (st.drag_from, resp.interact_pointer_pos()) {
+            if dt == t {
+                st.sel[t] = Some((a, frac(pos.x)));
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        st.drag_from = None;
+        if let Some((a, b)) = st.sel[t] {
+            if (a - b).abs() < 0.003 {
+                st.sel[t] = None;
+            }
+        }
+    }
+    if resp.clicked() {
+        st.sel[t] = None;
+    }
+    let busy = matches!(v.state, TState::Recording | TState::Armed);
+    if ui.add_enabled(!busy, egui::Button::new("Import")).on_hover_text("Load a WAV file onto this track").clicked() {
+        import(sh, t);
+    }
+    if ui.add_enabled(len > 0, egui::Button::new("Export")).on_hover_text("Save this loop as a WAV file").clicked() {
+        export_track(sh, t);
+    }
+    let sel = st.sel[t].map(|(a, b)| (((a.min(b)) as f64 * len as f64) as usize, ((a.max(b)) as f64 * len as f64) as usize));
+    let mut chosen: Option<Edit> = None;
+    ui.add_enabled_ui(len > 0 && !busy, |ui| {
+        ui.menu_button("Edit…", |ui| {
+            let has = sel.map(|(a, b)| b > a).unwrap_or(false);
+            let (a, b) = sel.unwrap_or((0, 0));
+            if ui.add_enabled(has, egui::Button::new("Trim to selection")).clicked() {
+                chosen = Some(Edit::Trim(a, b));
+            }
+            if ui.add_enabled(has, egui::Button::new("Silence selection")).clicked() {
+                chosen = Some(Edit::Silence(a, b));
+            }
+            if ui.add_enabled(has, egui::Button::new("Start loop at selection")).clicked() {
+                chosen = Some(Edit::Rotate(a));
+            }
+            ui.separator();
+            let fade = if has { b - a } else { len / 10 };
+            if ui.button("Fade in").on_hover_text("Over the selection's length, or a tenth of the loop").clicked() {
+                chosen = Some(Edit::FadeIn(fade));
+            }
+            if ui.button("Fade out").clicked() {
+                chosen = Some(Edit::FadeOut(fade));
+            }
+            if ui.button("Normalize").clicked() {
+                chosen = Some(Edit::Normalize);
+            }
+            if ui.button("Louder (+3 dB)").clicked() {
+                chosen = Some(Edit::Gain(3.0));
+            }
+            if ui.button("Quieter (−3 dB)").clicked() {
+                chosen = Some(Edit::Gain(-3.0));
+            }
+            if ui.button("Reverse (for good)").clicked() {
+                chosen = Some(Edit::Reverse);
+            }
+            ui.separator();
+            if ui.button("Half length").clicked() {
+                chosen = Some(Edit::Halve);
+            }
+            if ui.button("Double length").clicked() {
+                chosen = Some(Edit::Double);
+            }
+            if chosen.is_some() {
+                ui.close_menu();
+            }
+        });
+    });
+    if let Some(e) = chosen {
+        apply_edit(sh, t, e);
+        if matches!(e, Edit::Trim(..) | Edit::Rotate(_) | Edit::Halve | Edit::Double) {
+            st.sel[t] = None;
+        }
+    }
+}
+
+fn apply_edit(sh: &Arc<Shared>, t: usize, e: Edit) {
+    let (data, len, lb) = {
+        let l = sh.looper.lock();
+        let tr = &l.tracks[t];
+        (tr.export(), tr.len, tr.len_beats)
+    };
+    let out = edit::apply(data, e);
+    let n = out.len() / 2;
+    let chunks = Track::build_chunks(&out);
+    let lb = lb * e.length_ratio(len);
+    sh.looper.lock().replace_audio(t, chunks, n, lb);
+}
+
+fn pick_save(name: &str) -> Option<std::path::PathBuf> {
+    let d = edit::default_dir();
+    let _ = std::fs::create_dir_all(&d);
+    rfd::FileDialog::new().set_directory(&d).set_file_name(name).add_filter("WAV audio", &["wav"]).save_file()
+}
+
+fn import(sh: &Arc<Shared>, t: usize) {
+    let Some(path) = rfd::FileDialog::new().add_filter("WAV audio", &["wav", "wave"]).pick_file() else { return };
+    let sr = sh.looper.lock().sample_rate();
+    match edit::read_wav(&path, sr) {
+        Ok(data) if data.len() >= 4 => {
+            let n = data.len() / 2;
+            let chunks = Track::build_chunks(&data);
+            let mut l = sh.looper.lock();
+            let lb = l.beats_for_import(n);
+            l.replace_audio(t, chunks, n, lb);
+            drop(l);
+            sh.say(format!("Imported {} onto track {}", path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), t + 1));
+        }
+        Ok(_) => sh.say("That file has no audio"),
+        Err(e) => sh.say(format!("Couldn't import: {e}")),
+    }
+}
+
+fn export_track(sh: &Arc<Shared>, t: usize) {
+    let Some(path) = pick_save(&format!("Track {}.wav", t + 1)) else { return };
+    let (data, sr) = {
+        let l = sh.looper.lock();
+        (l.tracks[t].export(), l.sample_rate())
+    };
+    match edit::write_wav(&path, &data, sr) {
+        Ok(()) => sh.say(format!("Saved {}", path.display())),
+        Err(e) => sh.say(format!("Couldn't save: {e}")),
+    }
+}
+
+fn export_all(sh: &Arc<Shared>) {
+    let d = edit::default_dir();
+    let _ = std::fs::create_dir_all(&d);
+    let Some(dir) = rfd::FileDialog::new().set_directory(&d).pick_folder() else { return };
+    let (loops, sr) = {
+        let l = sh.looper.lock();
+        (l.tracks.iter().map(|t| if t.has_loop() { t.export() } else { vec![] }).collect::<Vec<_>>(), l.sample_rate())
+    };
+    let mut n = 0;
+    for (i, a) in loops.iter().enumerate().filter(|(_, a)| !a.is_empty()) {
+        if let Err(e) = edit::write_wav(&dir.join(format!("Track {}.wav", i + 1)), a, sr) {
+            sh.say(format!("Couldn't save: {e}"));
+            return;
+        }
+        n += 1;
+    }
+    sh.say(format!("Saved {n} loops to {}", dir.display()));
+}
+
+fn export_mixdown(sh: &Arc<Shared>) {
+    let Some(path) = pick_save(&format!("{}.wav", edit::stamp("Ouroboros mixdown"))) else { return };
+    let (tracks, master, sr) = {
+        let l = sh.looper.lock();
+        let v = l.tracks.iter().map(|t| edit::MixTrack { audio: if t.has_loop() { t.export() } else { vec![] }, level: t.s.level, pan: t.s.pan }).collect::<Vec<_>>();
+        (v, l.cfg.master, l.sample_rate())
+    };
+    let mix = edit::mixdown(&tracks, master);
+    match edit::write_wav(&path, &mix, sr) {
+        Ok(()) => sh.say(format!("Saved {}", path.display())),
+        Err(e) => sh.say(format!("Couldn't save: {e}")),
+    }
+}
+
+fn toggle_recording(sh: &Arc<Shared>) {
+    let mut l = sh.looper.lock();
+    if let Some(r) = l.recorder.take() {
+        let path = r.path.clone();
+        drop(r);
+        drop(l);
+        sh.say(format!("Recording saved: {}", path.display()));
+    } else {
+        let path = edit::default_dir().join(format!("{}.wav", edit::stamp("Ouroboros")));
+        let sr = l.sample_rate();
+        match edit::Recorder::start(path, sr) {
+            Ok(r) => l.recorder = Some(r),
+            Err(e) => {
+                drop(l);
+                sh.say(format!("Couldn't start recording: {e}"));
             }
         }
     }

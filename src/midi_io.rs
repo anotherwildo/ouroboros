@@ -7,7 +7,8 @@
 //! connected with any patchbay (qpwgraph, aconnect).
 
 use crate::looper::{Action, ExtClock};
-use crate::mc6::{self, Feedback, Look, Mapping};
+use crate::mc6::{self, Feedback, Kind, LedValues, Look, Mapping};
+use std::collections::HashMap;
 use alsa::seq::{Addr, ClientIter, EvCtrl, EvNote, EvQueueControl, Event, EventType, PortCap, PortIter, PortSubscribe, PortType, Seq};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -42,13 +43,20 @@ pub struct MidiSettings {
     pub clock_in: String,
     /// Ports to send MIDI clock to.
     pub clock_out: Vec<String>,
+    /// Any other MIDI controllers to take input from ("client:port" names).
+    pub controllers: Vec<String>,
+    /// Light up the buttons of those controllers to show the looper's state.
+    pub lights: bool,
+    /// The values sent for those lights.
+    pub led: LedValues,
 }
 
 impl Default for MidiSettings {
     fn default() -> Self {
         Self {
             controller: "MC6".into(), direct: true, feedback: FeedbackMode::ProColors, channel: 16,
-            clock_in: String::new(), clock_out: vec![],
+            clock_in: String::new(), clock_out: vec![], controllers: vec![], lights: true,
+            led: LedValues::default(),
         }
     }
 }
@@ -58,6 +66,8 @@ pub struct MidiStatus {
     pub ok: bool,
     pub error: Option<String>,
     pub controller: Option<String>,
+    /// Other controllers connected right now.
+    pub others: Vec<String>,
     pub ports_in: Vec<String>,
     pub ports_out: Vec<String>,
     pub last_message: Option<String>,
@@ -80,8 +90,8 @@ pub struct Midi {
     /// Action waiting for MIDI learn.
     pub learn: Mutex<Option<Action>>,
     pub program_request: AtomicBool,
-    actions_tx: Sender<Action>,
-    actions_rx: Mutex<Receiver<Action>>,
+    actions_tx: Sender<(Action, u8)>,
+    actions_rx: Mutex<Receiver<(Action, u8)>>,
     out_tx: Mutex<Sender<Out>>,
     out_rx: Mutex<Option<Receiver<Out>>>,
     // MIDI clock in
@@ -146,35 +156,35 @@ impl Midi {
         self.stop.store(true, Ordering::Relaxed);
     }
 
-    /// Footswitch actions that arrived (call from the audio thread).
-    pub fn take_actions(&self, mut f: impl FnMut(Action)) {
+    /// Controller actions that arrived, with their values (audio thread).
+    pub fn take_actions(&self, mut f: impl FnMut(Action, u8)) {
         if let Some(rx) = self.actions_rx.try_lock() {
-            while let Ok(a) = rx.try_recv() {
-                f(a);
+            while let Ok((a, v)) = rx.try_recv() {
+                f(a, v);
             }
         }
     }
 
-    /// Footswitch input arriving through the DAW (plugin, when not direct).
-    pub fn host_cc(&self, channel: u8, cc: u8, value: u8) {
-        if self.learn_cc(channel, cc, false) {
+    /// Controller input arriving through the DAW (plugin, when not direct).
+    pub fn host_msg(&self, kind: Kind, channel: u8, num: u8, value: u8) {
+        if (value > 0 || kind == Kind::Program) && self.learn_msg(channel, num, kind) {
             return;
         }
         if let Some(map) = self.mapping.try_lock() {
-            if let Some(a) = map.cc(channel, cc, value) {
-                let _ = self.actions_tx.send(a);
+            if let Some(x) = map.lookup(kind, channel, num, value) {
+                let _ = self.actions_tx.send(x);
             }
         }
     }
 
     pub fn send_action(&self, a: Action) {
-        let _ = self.actions_tx.send(a);
+        let _ = self.actions_tx.send((a, 127));
     }
 
-    fn learn_cc(&self, channel: u8, cc: u8, note: bool) -> bool {
+    fn learn_msg(&self, channel: u8, num: u8, kind: Kind) -> bool {
         if let Some(mut l) = self.learn.try_lock() {
             if let Some(a) = l.take() {
-                self.mapping.lock().learn(a, channel, cc, note);
+                self.mapping.lock().learn(a, channel, num, kind);
                 self.dirty.store(true, Ordering::Relaxed);
                 return true;
             }
@@ -210,6 +220,10 @@ impl Midi {
         let p_fb = port("feedback out", PortCap::READ | PortCap::SUBS_READ)?;
         let p_cin = port("clock in", PortCap::WRITE | PortCap::SUBS_WRITE)?;
         let p_cout = port("clock out", PortCap::READ | PortCap::SUBS_READ)?;
+        let p_lights = port("lights out", PortCap::READ | PortCap::SUBS_READ)?;
+        let mut others_from: Vec<(Addr, String)> = vec![];
+        let mut lights_to: Vec<Addr> = vec![];
+        let mut lit: HashMap<(u8, u8, u8), u8> = HashMap::new();
         {
             let mut s = self.status.lock();
             s.ok = true;
@@ -222,6 +236,7 @@ impl Midi {
         let mut clk_to: Vec<(Addr, String)> = vec![];
         let mut sent: [Option<Look>; 24] = [None; 24];
         let mut last_refresh = Instant::now();
+        let mut last_lights_refresh = Instant::now();
         let mut tick_times: Vec<f64> = Vec::with_capacity(64);
         let mut ticks: u64 = 0;
         let mut shown_tempo = 0.0f64;
@@ -244,6 +259,8 @@ impl Midi {
                 let hint = st.controller.to_lowercase();
                 let (mut ins, mut outs) = (vec![], vec![]);
                 let (mut found_in, mut found_out) = (None, None);
+                let mut want_in: Vec<(Addr, String)> = vec![];
+                let mut writable: Vec<(Addr, String)> = vec![];
                 for c in ClientIter::new(&seq) {
                     if c.get_client() == me || c.get_client() == 0 {
                         continue;
@@ -255,12 +272,16 @@ impl Midi {
                         let addr = Addr { client: c.get_client(), port: p.get_port() };
                         if caps.contains(PortCap::READ | PortCap::SUBS_READ) {
                             ins.push(full.clone());
+                            if st.direct && st.controllers.contains(&full) {
+                                want_in.push((addr, full.clone()));
+                            }
                             if !hint.is_empty() && full.to_lowercase().contains(&hint) && found_in.is_none() {
                                 found_in = Some((addr, cname.clone()));
                             }
                         }
                         if caps.contains(PortCap::WRITE | PortCap::SUBS_WRITE) {
                             outs.push(full.clone());
+                            writable.push((addr, full.clone()));
                             if !hint.is_empty() && full.to_lowercase().contains(&hint) && found_out.is_none() {
                                 found_out = Some(addr);
                             }
@@ -307,6 +328,49 @@ impl Midi {
                     None => fb_to = None,
                     _ => {}
                 }
+                // other controllers: connect the chosen ones, drop the rest
+                let mc6_in = found_in.as_ref().map(|f| f.0);
+                for (a, n) in &want_in {
+                    if Some(*a) != mc6_in && !others_from.iter().any(|(x, _)| x == a) && connect(&seq, *a, Addr { client: me, port: p_ctl }) {
+                        others_from.push((*a, n.clone()));
+                    }
+                }
+                others_from.retain(|(a, _)| {
+                    let keep = want_in.iter().any(|(x, _)| x == a);
+                    if !keep {
+                        let _ = seq.unsubscribe_port(*a, Addr { client: me, port: p_ctl });
+                    }
+                    keep
+                });
+                // their lights: the same port name if it takes input, else the
+                // first port of the same device that does
+                let mut want_out: Vec<Addr> = vec![];
+                if st.lights {
+                    for (_, n) in &want_in {
+                        let client = n.split(':').next().unwrap_or("");
+                        let pick = writable.iter().find(|(_, w)| w == n)
+                            .or_else(|| writable.iter().find(|(_, w)| w.split(':').next() == Some(client)));
+                        if let Some((a, _)) = pick {
+                            if !want_out.contains(a) {
+                                want_out.push(*a);
+                            }
+                        }
+                    }
+                }
+                for a in &want_out {
+                    if !lights_to.contains(a) && connect(&seq, Addr { client: me, port: p_lights }, *a) {
+                        lights_to.push(*a);
+                        lit.clear();
+                    }
+                }
+                lights_to.retain(|a| {
+                    let keep = want_out.contains(a);
+                    if !keep {
+                        let _ = seq.unsubscribe_port(Addr { client: me, port: p_lights }, *a);
+                    }
+                    keep
+                });
+                self.status.lock().others = others_from.iter().map(|(_, n)| n.clone()).collect();
                 // drop clock connections that were turned off or vanished
                 clk_to.retain(|(a, n)| {
                     let keep = st.clock_out.contains(n) && outs.contains(n);
@@ -333,32 +397,33 @@ impl Midi {
                     got = true;
                     let dest_port = ev.get_dest().port;
                     match ev.get_type() {
-                        EventType::Controller if dest_port as i32 == p_ctl => {
-                            if let Some(c) = ev.get_data::<EvCtrl>() {
-                                let ch = c.channel + 1;
-                                let (cc, val) = (c.param as u8, c.value.clamp(0, 127) as u8);
-                                self.status.lock().last_message = Some(format!("CC {cc} = {val} (channel {ch})"));
-                                if val > 0 && self.learn_cc(ch, cc, false) {
-                                    continue;
-                                }
-                                if let Some(a) = self.mapping.lock().cc(ch, cc, val) {
-                                    let _ = self.actions_tx.send(a);
-                                }
+                        EventType::Controller | EventType::Noteon | EventType::Pgmchange if dest_port as i32 == p_ctl => {
+                            let (kind, ch, num, val, text) = match ev.get_type() {
+                                EventType::Controller => match ev.get_data::<EvCtrl>() {
+                                    Some(c) => {
+                                        let (n, v) = (c.param as u8, c.value.clamp(0, 127) as u8);
+                                        (Kind::Cc, c.channel + 1, n, v, format!("CC {n} = {v}"))
+                                    }
+                                    None => continue,
+                                },
+                                EventType::Noteon => match ev.get_data::<EvNote>() {
+                                    Some(n) => (Kind::Note, n.channel + 1, n.note, n.velocity, format!("Note {} ({})", n.note, n.velocity)),
+                                    None => continue,
+                                },
+                                _ => match ev.get_data::<EvCtrl>() {
+                                    Some(c) => {
+                                        let n = c.value.clamp(0, 127) as u8;
+                                        (Kind::Program, c.channel + 1, n, 127, format!("Program change {}", n as u32 + 1))
+                                    }
+                                    None => continue,
+                                },
+                            };
+                            self.status.lock().last_message = Some(format!("{text} (channel {ch})"));
+                            if (val > 0 || kind == Kind::Program) && self.learn_msg(ch, num, kind) {
+                                continue;
                             }
-                        }
-                        EventType::Noteon if dest_port as i32 == p_ctl => {
-                            if let Some(n) = ev.get_data::<EvNote>() {
-                                if n.velocity == 0 {
-                                    continue;
-                                }
-                                let ch = n.channel + 1;
-                                self.status.lock().last_message = Some(format!("Note {} (channel {ch})", n.note));
-                                if self.learn_cc(ch, n.note, true) {
-                                    continue;
-                                }
-                                if let Some(a) = self.mapping.lock().note(ch, n.note) {
-                                    let _ = self.actions_tx.send(a);
-                                }
+                            if let Some(x) = self.mapping.lock().lookup(kind, ch, num, val) {
+                                let _ = self.actions_tx.send(x);
                             }
                         }
                         EventType::Clock if dest_port as i32 == p_cin => {
@@ -480,6 +545,35 @@ impl Midi {
                         }
                         _ => {}
                     }
+                }
+            }
+            // ---- lights on other controllers
+            if !lights_to.is_empty() {
+                if last_lights_refresh.elapsed() > Duration::from_secs(3) {
+                    last_lights_refresh = Instant::now();
+                    lit.clear();
+                }
+                let led = self.settings.lock().led;
+                let fbk = *self.feedback.lock();
+                let blink_on = (self.base.elapsed().as_millis() / 250) % 2 == 0;
+                let map = self.mapping.lock().clone();
+                for b in &map.bindings {
+                    if b.action.is_continuous() || b.kind() == Kind::Program {
+                        continue;
+                    }
+                    let Some(v) = mc6::led_value(b.action, &fbk, &led, blink_on) else { continue };
+                    let ch = b.channel.clamp(1, 16) - 1;
+                    let key = (b.note as u8, ch, b.cc);
+                    if lit.get(&key) == Some(&v) {
+                        continue;
+                    }
+                    lit.insert(key, v);
+                    let mut ev = if b.note {
+                        Event::new(EventType::Noteon, &EvNote { channel: ch, note: b.cc, velocity: v, off_velocity: 0, duration: 0 })
+                    } else {
+                        Event::new(EventType::Controller, &EvCtrl { channel: ch, param: b.cc as u32, value: v as i32 })
+                    };
+                    send(&mut ev, p_lights);
                 }
             }
             if !got {
