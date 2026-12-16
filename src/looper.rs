@@ -7,6 +7,7 @@
 //! audio thread. Overdubs save the chunks they change (copy-on-write), which
 //! is what undo and redo swap back in.
 
+use crate::edit::Recorder;
 use crate::fx::{FxSettings, FxUnit};
 use crate::rhythm::Rhythm;
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,20 @@ pub enum ClockSource {
     Internal,
     /// Follow MIDI clock (from BeatPad, the MC6 Pro or anything else).
     MidiClock,
+}
+
+/// How the two input channels are used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum InputMode {
+    /// Left and right as they come.
+    #[default]
+    Stereo,
+    /// Input 1 (left) on both sides: a guitar or mic in input 1.
+    Left,
+    /// Input 2 (right) on both sides.
+    Right,
+    /// Both inputs mixed to mono.
+    Mix,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -209,6 +224,7 @@ pub struct Config {
     /// Stop loops when the DAW or MIDI clock stops, restart them on start.
     pub follow_transport: bool,
     pub monitor_input: bool,
+    pub input_mode: InputMode,
     pub input_fx: FxSettings,
     pub master: f32,
     /// Fades last this many beats.
@@ -224,7 +240,7 @@ impl Default for Config {
             clock: ClockSource::Host, tempo: 120.0, beats_per_measure: 4,
             quantize: Quantize::Measure, rec_action: RecAction::RecDub, play_mode: PlayMode::Multi,
             tempo_from_first_loop: true, auto_rec: false, auto_rec_threshold: 0.05,
-            follow_transport: true, monitor_input: true, input_fx: FxSettings::default(),
+            follow_transport: true, monitor_input: true, input_mode: InputMode::Stereo, input_fx: FxSettings::default(),
             master: 1.0, fade_beats: 4.0, count_in: false, send_clock: false,
         }
     }
@@ -257,6 +273,14 @@ pub enum Action {
     MemoryPrev,
     MemoryNext,
     MemoryWrite,
+    /// Continuous (knob, fader, expression pedal): a track's level.
+    TrackLevel(usize),
+    /// Continuous: a track's FX mix.
+    TrackFxMix(usize),
+    /// Continuous: the output level.
+    MasterLevel,
+    /// Continuous: the rhythm guide's level.
+    RhythmLevel,
 }
 
 impl Action {
@@ -282,6 +306,10 @@ impl Action {
             Action::MemoryPrev => "Memory −".into(),
             Action::MemoryNext => "Memory +".into(),
             Action::MemoryWrite => "Write memory".into(),
+            Action::TrackLevel(t) => format!("Level {} (knob/pedal)", t + 1),
+            Action::TrackFxMix(t) => format!("FX mix {} (knob/pedal)", t + 1),
+            Action::MasterLevel => "Output level (knob/pedal)".into(),
+            Action::RhythmLevel => "Rhythm level (knob/pedal)".into(),
         }
     }
 
@@ -294,7 +322,19 @@ impl Action {
         v.extend([Action::UndoRedoLast, Action::AllStartStop, Action::StopAll, Action::ClearAll,
             Action::TogglePlayMode, Action::ToggleRecAction, Action::Rhythm, Action::CountIn,
             Action::TapTempo, Action::InputFx, Action::MemoryPrev, Action::MemoryNext, Action::MemoryWrite]);
+        for t in 0..N_TRACKS {
+            v.push(Action::TrackLevel(t));
+        }
+        for t in 0..N_TRACKS {
+            v.push(Action::TrackFxMix(t));
+        }
+        v.extend([Action::MasterLevel, Action::RhythmLevel]);
         v
+    }
+
+    /// Follows a knob, fader or pedal (0–127) rather than a press.
+    pub fn is_continuous(self) -> bool {
+        matches!(self, Action::TrackLevel(_) | Action::TrackFxMix(_) | Action::MasterLevel | Action::RhythmLevel)
     }
 }
 
@@ -387,6 +427,12 @@ impl Track {
 
     pub fn is_active(&self) -> bool {
         matches!(self.state, TState::Recording | TState::Overdubbing | TState::Playing | TState::Armed)
+    }
+
+    /// One stereo frame of the loop (for drawing waveforms).
+    #[inline]
+    pub fn sample(&self, f: usize) -> (f32, f32) {
+        if f < self.len { self.read(f) } else { (0.0, 0.0) }
     }
 
     #[inline]
@@ -585,6 +631,8 @@ pub struct Looper {
     pub memory: usize,
     pub memory_request: Option<MemoryRequest>,
     pub message: Option<String>,
+    /// Recording the output to a file.
+    pub recorder: Option<Recorder>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -604,7 +652,7 @@ impl Looper {
             scratch: (0..N_TRACKS).map(|_| [vec![0.0; 8192], vec![0.0; 8192]]).collect(),
             in_l: vec![0.0; 8192], in_r: vec![0.0; 8192], in_peak: 0.0, out_peak: 0.0,
             clock_ticks: Vec::with_capacity(256), clock_started: false, clock_stopped: false,
-            memory: 0, memory_request: None, message: None,
+            memory: 0, memory_request: None, message: None, recorder: None,
         }
     }
 
@@ -683,6 +731,19 @@ impl Looper {
 
     // ------------------------------------------------------------ actions
 
+    /// A control from a MIDI controller: presses act, continuous controls
+    /// (knobs, faders, pedals) set a level from 0–127.
+    pub fn control(&mut self, a: Action, v: u8) {
+        let x = v.min(127) as f32 / 127.0;
+        match a {
+            Action::TrackLevel(t) => self.tracks[t].s.level = x * 1.25,
+            Action::TrackFxMix(t) => self.tracks[t].s.fx.mix = x,
+            Action::MasterLevel => self.cfg.master = x * 1.25,
+            Action::RhythmLevel => self.rhythm.s.level = x * 1.2,
+            _ => self.action(a),
+        }
+    }
+
     pub fn action(&mut self, a: Action) {
         match a {
             Action::RecPlay(t) => self.rec_play(t),
@@ -760,6 +821,7 @@ impl Looper {
                 self.memory_request = Some(MemoryRequest::Load(self.memory));
             }
             Action::MemoryWrite => self.memory_request = Some(MemoryRequest::Write(self.memory)),
+            Action::TrackLevel(_) | Action::TrackFxMix(_) | Action::MasterLevel | Action::RhythmLevel => {}
         }
     }
 
@@ -1221,8 +1283,27 @@ impl Looper {
 
         // ---- input (+ input FX)
         let (il, ir) = (&mut self.in_l[..n], &mut self.in_r[..n]);
-        il.copy_from_slice(l);
-        ir.copy_from_slice(r);
+        match self.cfg.input_mode {
+            InputMode::Stereo => {
+                il.copy_from_slice(l);
+                ir.copy_from_slice(r);
+            }
+            InputMode::Left => {
+                il.copy_from_slice(l);
+                ir.copy_from_slice(l);
+            }
+            InputMode::Right => {
+                il.copy_from_slice(r);
+                ir.copy_from_slice(r);
+            }
+            InputMode::Mix => {
+                for i in 0..n {
+                    let m = 0.5 * (l[i] + r[i]);
+                    il[i] = m;
+                    ir[i] = m;
+                }
+            }
+        }
         let ifx = self.cfg.input_fx;
         self.input_fx.process(&ifx, il, ir, self.tempo, ppq0);
         let mut pk = 0.0f32;
@@ -1264,6 +1345,9 @@ impl Looper {
             opk = opk.max(l[i].abs()).max(r[i].abs());
         }
         self.out_peak = self.out_peak.max(opk);
+        if let Some(rec) = &mut self.recorder {
+            rec.push(l, r);
+        }
 
         if self.running {
             self.ppq = ppq0 + self.clock_shift + n as f64 * bps;
@@ -1437,6 +1521,70 @@ impl Looper {
         self.in_peak = 0.0;
         self.out_peak = 0.0;
         r
+    }
+
+    // ------------------------------------------------------------ editing
+
+    /// Swap in edited or imported audio for a track, keeping what it's doing
+    /// (playing stays playing). Undo history is dropped: it refers to the old audio.
+    pub fn replace_audio(&mut self, t: usize, chunks: Vec<Chunk>, len: usize, len_beats: f64) {
+        let pool = &self.pool;
+        let tr = &mut self.tracks[t];
+        if matches!(tr.state, TState::Recording | TState::Armed) {
+            return;
+        }
+        if tr.state == TState::Overdubbing {
+            tr.end_layer(pool);
+            tr.state = TState::Playing;
+        }
+        for c in tr.chunks.drain(..) {
+            pool.give(c);
+        }
+        for l in tr.undo.drain(..).chain(tr.redo.drain(..)) {
+            for (_, c) in l.saved {
+                pool.give(c);
+            }
+        }
+        if len == 0 || chunks.is_empty() {
+            tr.clear(pool);
+            return;
+        }
+        tr.chunks.extend(chunks);
+        tr.len = len.min(tr.chunks.len() * CHUNK);
+        tr.len_beats = len_beats;
+        tr.synced = len_beats > 0.0;
+        tr.free_pos %= tr.len as f64;
+        if tr.state == TState::Empty {
+            tr.state = TState::Stopped;
+        }
+        tr.version += 1;
+        if self.has_any_loop() {
+            self.tempo_known = true;
+        }
+    }
+
+    /// Beats for an imported loop: whole beats at the current tempo when one is
+    /// set, otherwise it plays free (or sets the tempo, if it's the first loop).
+    pub fn beats_for_import(&mut self, len: usize) -> f64 {
+        if self.cfg.clock == ClockSource::Internal && self.cfg.tempo_from_first_loop && !self.has_any_loop() && !self.rhythm.playing {
+            let secs = len as f64 / self.sr;
+            let mut beats = self.measure();
+            while 60.0 * beats / secs < 70.0 && beats < 256.0 {
+                beats *= 2.0;
+            }
+            while 60.0 * beats / secs >= 140.0 && beats > 1.0 {
+                beats /= 2.0;
+            }
+            self.cfg.tempo = 60.0 * beats / secs;
+            self.tempo = self.cfg.tempo;
+            self.tempo_known = true;
+            return beats;
+        }
+        if self.tempo_known || matches!(self.cfg.clock, ClockSource::Host | ClockSource::MidiClock) {
+            len as f64 / self.fpb()
+        } else {
+            0.0
+        }
     }
 
     // ------------------------------------------------------------ memories
@@ -1638,6 +1786,30 @@ mod tests {
         assert!(l.tracks[0].resume);
         step(&mut l, &mut ppq, true, 512);
         assert_eq!(l.tracks[0].state, TState::Playing);
+    }
+
+    #[test]
+    fn mono_input_and_replace_audio() {
+        let mut l = looper();
+        l.cfg.quantize = Quantize::Off;
+        l.cfg.rec_action = RecAction::RecPlay;
+        l.cfg.input_mode = InputMode::Left;
+        l.action(Action::RecPlay(0));
+        let mut a = vec![0.5; 4800];
+        let mut b = vec![0.0; 4800];
+        l.process(&mut a, &mut b, ExtClock::default());
+        l.action(Action::RecPlay(0));
+        run(&mut l, 1, 0.0);
+        assert_eq!(l.tracks[0].sample(100), (0.5, 0.5));
+        assert_eq!(l.tracks[0].state, TState::Playing);
+        let data = crate::edit::apply(l.tracks[0].export(), crate::edit::Edit::Halve);
+        let len = data.len() / 2;
+        let lb = l.tracks[0].len_beats * 0.5;
+        l.replace_audio(0, Track::build_chunks(&data), len, lb);
+        assert_eq!(l.tracks[0].state, TState::Playing);
+        assert_eq!(l.tracks[0].len, 2400);
+        l.control(Action::TrackLevel(0), 0);
+        assert_eq!(l.tracks[0].s.level, 0.0);
     }
 
     #[test]

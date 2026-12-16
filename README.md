@@ -30,6 +30,16 @@ is recording, dubbing, playing or stopped.
   (metronome, rock, pop, funk, hip-hop, four on the floor, shuffle, half-time,
   bossa, one drop, waltz, drum & bass). It plays BeatPad's kits, including any
   you saved in BeatPad, and it can open a BeatPad project to use its patterns.
+- **Waveform editor.** All six loops are drawn above the tracks with their
+  playheads. Drag to select part of a loop, then trim to it, silence it, or
+  start the loop there. You can also fade in or out, normalize, make it louder
+  or quieter, reverse it, or halve or double its length.
+- **Import and export.** Load any WAV file onto a track (mono or stereo, any
+  sample rate). Save a loop, all loops, or a mixdown of all loops as WAV files.
+- **Record your performance.** One button records everything you hear (input,
+  loops, effects, rhythm) to a WAV file in `~/Music/Ouroboros`.
+- **Mono or stereo input.** Record both inputs in stereo, or put a guitar or
+  mic on input 1 (or input 2) on both sides.
 - **99 memories.** Each one holds all six loops, their settings and the
   tempo. Step through them from the MC6 Pro.
 - **MIDI clock in and out.** Ouroboros and BeatPad can follow each other.
@@ -72,6 +82,17 @@ connect it in qpwgraph.
 The plugin's settings are saved with your Bitwig project. Save the loops
 themselves to a **memory** (*Write*), because loops are not stored in the
 Bitwig project.
+
+## Any MIDI controller
+
+Under **MIDI controllers**, tick each device you want to play the looper from,
+then press **Learn** next to an action and press a button, pad or switch (or
+move a knob, fader or expression pedal). Learn works with CCs, notes and
+program changes. Tick **toggle** for latching switches that send on and off on
+alternate presses. Knobs and pedals can set each track's level and FX mix, the
+output level and the rhythm level. With **Light their buttons** on, each
+mapped button gets a value for its state (off, rec, dub, play, stopped).
+Values above 0 light most buttons, and pad controllers pick colours by value.
 
 ## The MC6 Pro
 

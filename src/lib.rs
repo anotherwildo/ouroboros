@@ -3,6 +3,7 @@
 //! Morningstar MC6 Pro (or any MIDI footswitch).
 
 pub mod beatpad;
+pub mod edit;
 pub mod fx;
 mod gui;
 pub mod looper;
@@ -305,15 +306,25 @@ impl Plugin for Ouroboros {
         let midi = self.shared.midi.clone();
         let direct = midi.settings.try_lock().map(|s| s.direct).unwrap_or(true);
         while let Some(ev) = ctx.next_event() {
-            if let NoteEvent::MidiCC { channel, cc, value, .. } = ev {
-                if !direct {
-                    midi.host_cc(channel + 1, cc, (value * 127.0).round() as u8);
+            if direct {
+                continue;
+            }
+            match ev {
+                NoteEvent::MidiCC { channel, cc, value, .. } => {
+                    midi.host_msg(mc6::Kind::Cc, channel + 1, cc, (value * 127.0).round() as u8)
                 }
+                NoteEvent::NoteOn { channel, note, velocity, .. } => {
+                    midi.host_msg(mc6::Kind::Note, channel + 1, note, (velocity * 127.0).round().max(1.0) as u8)
+                }
+                NoteEvent::MidiProgramChange { channel, program, .. } => {
+                    midi.host_msg(mc6::Kind::Program, channel + 1, program, 127)
+                }
+                _ => {}
             }
         }
 
         let mut l = self.shared.looper.lock();
-        midi.take_actions(|a| l.action(a));
+        midi.take_actions(|a, v| l.control(a, v));
         let ext = match l.cfg.clock {
             ClockSource::Host => host,
             ClockSource::MidiClock => self.follower.next(midi.clock(), n, sr),

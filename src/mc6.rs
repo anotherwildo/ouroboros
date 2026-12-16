@@ -20,7 +20,67 @@ pub struct Binding {
     /// Match a note number instead of a CC.
     #[serde(default)]
     pub note: bool,
+    /// Match a program change instead of a CC.
+    #[serde(default)]
+    pub program: bool,
+    /// Act on every value, not only presses (for latching/toggle switches
+    /// that send 127 then 0 on alternate presses).
+    #[serde(default)]
+    pub toggle: bool,
     pub action: Action,
+}
+
+/// What kind of MIDI message a control sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Cc,
+    Note,
+    Program,
+}
+
+impl Binding {
+    pub fn kind(&self) -> Kind {
+        if self.program {
+            Kind::Program
+        } else if self.note {
+            Kind::Note
+        } else {
+            Kind::Cc
+        }
+    }
+
+    fn matches(&self, kind: Kind, channel: u8, num: u8) -> bool {
+        self.kind() == kind && self.cc == num && (self.channel == 0 || self.channel == channel)
+    }
+
+    pub fn describe(&self) -> String {
+        let ch = if self.channel == 0 { "any".to_string() } else { self.channel.to_string() };
+        let what = match self.kind() {
+            Kind::Cc => format!("CC {}", self.cc),
+            Kind::Note => format!("Note {}", self.cc),
+            Kind::Program => format!("Program {}", self.cc + 1),
+        };
+        format!("{what} · ch {ch}{}", if self.toggle { " · toggle" } else { "" })
+    }
+}
+
+/// The value sent back to a controller's button for each state, for LED
+/// feedback on controllers other than the MC6 Pro. Many controllers light a
+/// button for any value above 0; pad controllers often pick a colour by value.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LedValues {
+    pub off: u8,
+    pub rec: u8,
+    pub dub: u8,
+    pub play: u8,
+    pub stopped: u8,
+}
+
+impl Default for LedValues {
+    fn default() -> Self {
+        Self { off: 0, rec: 127, dub: 127, play: 127, stopped: 0 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +111,7 @@ pub fn default_cc(a: Action) -> Option<u8> {
         Action::InputFx => 70,
         Action::StopAll => 71,
         Action::ClearAll => return None, // too easy to hit by accident
+        Action::TrackLevel(_) | Action::TrackFxMix(_) | Action::MasterLevel | Action::RhythmLevel => return None,
     })
 }
 
@@ -58,34 +119,53 @@ impl Mapping {
     pub fn default_for(channel: u8) -> Self {
         let bindings = Action::all()
             .into_iter()
-            .filter_map(|a| default_cc(a).map(|cc| Binding { channel, cc, note: false, action: a }))
+            .filter_map(|a| default_cc(a).map(|cc| Binding { channel, cc, note: false, program: false, toggle: false, action: a }))
             .collect();
         Self { bindings }
     }
 
-    /// The action for an incoming CC (only presses: value > 0).
-    pub fn cc(&self, channel: u8, cc: u8, value: u8) -> Option<Action> {
-        if value == 0 {
-            return None;
+    /// What an incoming message does: the action and its value (0–127).
+    /// Buttons act on presses (value above 0, or any value for toggle
+    /// switches); knobs, faders and pedals pass their value on.
+    pub fn lookup(&self, kind: Kind, channel: u8, num: u8, value: u8) -> Option<(Action, u8)> {
+        let b = self.bindings.iter().find(|b| b.matches(kind, channel, num))?;
+        if b.action.is_continuous() {
+            return Some((b.action, value));
         }
-        self.bindings
-            .iter()
-            .find(|b| !b.note && b.cc == cc && (b.channel == 0 || b.channel == channel))
-            .map(|b| b.action)
+        match kind {
+            Kind::Program => Some((b.action, 127)),
+            _ if value > 0 || b.toggle => Some((b.action, 127)),
+            _ => None,
+        }
+    }
+
+    /// The action for an incoming CC press (value > 0).
+    pub fn cc(&self, channel: u8, cc: u8, value: u8) -> Option<Action> {
+        self.lookup(Kind::Cc, channel, cc, value).map(|x| x.0)
     }
 
     pub fn note(&self, channel: u8, note: u8) -> Option<Action> {
-        self.bindings
-            .iter()
-            .find(|b| b.note && b.cc == note && (b.channel == 0 || b.channel == channel))
-            .map(|b| b.action)
+        self.lookup(Kind::Note, channel, note, 127).map(|x| x.0)
     }
 
     /// MIDI learn: bind `action` to this message (replacing any old binding
     /// for the action and anything else on the same message).
-    pub fn learn(&mut self, action: Action, channel: u8, cc: u8, note: bool) {
-        self.bindings.retain(|b| b.action != action && !(b.cc == cc && b.note == note && (b.channel == channel || b.channel == 0)));
-        self.bindings.push(Binding { channel, cc, note, action });
+    pub fn learn(&mut self, action: Action, channel: u8, num: u8, kind: Kind) {
+        let toggle = self.binding(action).map(|b| b.toggle).unwrap_or(false);
+        self.bindings.retain(|b| b.action != action && !b.matches(kind, channel, num));
+        self.bindings.push(Binding {
+            channel, cc: num, note: kind == Kind::Note, program: kind == Kind::Program, toggle, action,
+        });
+    }
+
+    pub fn set_toggle(&mut self, action: Action, on: bool) {
+        for b in self.bindings.iter_mut().filter(|b| b.action == action) {
+            b.toggle = on;
+        }
+    }
+
+    pub fn unbind(&mut self, action: Action) {
+        self.bindings.retain(|b| b.action != action);
     }
 
     pub fn binding(&self, action: Action) -> Option<Binding> {
@@ -328,6 +408,33 @@ pub fn looks(f: &Feedback) -> [Look; 24] {
     l
 }
 
+/// For any controller: the value to send back to the control bound to
+/// `action`, so its light follows the looper (None: nothing to show).
+pub fn led_value(action: Action, f: &Feedback, v: &LedValues, blink_on: bool) -> Option<u8> {
+    let on = |b: bool| if b { v.play } else { v.off };
+    Some(match action {
+        Action::RecPlay(t) => {
+            let tv = &f.tracks[t];
+            let val = match tv.state {
+                TState::Empty => v.off,
+                TState::Armed | TState::Recording => v.rec,
+                TState::Overdubbing => v.dub,
+                TState::Playing => v.play,
+                TState::Stopped => v.stopped,
+            };
+            if (tv.waiting || tv.resume) && !blink_on { v.off } else { val }
+        }
+        Action::StopClear(t) | Action::Stop(t) | Action::Clear(t) => on(f.tracks[t].has_loop),
+        Action::UndoRedo(t) => on(f.tracks[t].can_undo || f.tracks[t].can_redo),
+        Action::TrackFx(t) => on(f.tracks[t].fx_on),
+        Action::AllStartStop => on(f.any_playing),
+        Action::UndoRedoLast => on(f.can_undo_last),
+        Action::Rhythm => on(f.rhythm),
+        Action::TapTempo => on(f.beat_flash),
+        _ => return None,
+    })
+}
+
 /// The live (not saved) message that shows `look` on preset `p`.
 pub fn look_message(model: u8, p: usize, look: Look) -> Vec<u8> {
     other_data(model, p as u8, TEMP, None, Some(look.blink), look.led, color::WHITE)
@@ -372,8 +479,19 @@ mod tests {
     #[test]
     fn learn_replaces() {
         let mut m = Mapping::default_for(16);
-        m.learn(Action::TapTempo, 1, 5, false);
+        m.learn(Action::TapTempo, 1, 5, Kind::Cc);
         assert_eq!(m.cc(1, 5, 100), Some(Action::TapTempo));
         assert_eq!(m.cc(16, 65, 127), None);
+        // program changes, toggles and continuous controls
+        m.learn(Action::RecPlay(2), 3, 9, Kind::Program);
+        assert_eq!(m.lookup(Kind::Program, 3, 9, 0), Some((Action::RecPlay(2), 127)));
+        assert_eq!(m.lookup(Kind::Cc, 1, 5, 0), None);
+        m.set_toggle(Action::TapTempo, true);
+        assert_eq!(m.lookup(Kind::Cc, 1, 5, 0), Some((Action::TapTempo, 127)));
+        m.learn(Action::TrackLevel(0), 1, 7, Kind::Cc);
+        assert_eq!(m.lookup(Kind::Cc, 1, 7, 33), Some((Action::TrackLevel(0), 33)));
+        // old saved maps (without the new fields) still load
+        let old: Binding = serde_json::from_str(r#"{"channel":16,"cc":20,"note":false,"action":{"RecPlay":0}}"#).unwrap();
+        assert_eq!(old.kind(), Kind::Cc);
     }
 }
