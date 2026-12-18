@@ -346,8 +346,8 @@ mod tests {
         let (mut heard_a, mut heard_b) = (Vec::new(), Vec::new());
         let start = Instant::now();
         let mut n = 0usize;
-        // 1.5 s of audio, in real time
-        for k in 0..(RATE as usize * 3 / 2 / block) {
+        // 3 s of audio, in real time
+        for k in 0..(RATE as usize * 3 / block) {
             let mut la = vec![0.0f32; block];
             let mut lb = vec![0.0f32; block];
             for i in 0..block {
@@ -360,8 +360,8 @@ mod tests {
             let (ca, cb) = (la.clone(), lb.clone());
             ea.process(&mut la, &mut ra, RATE as f32, 1.0, 1.0);
             eb.process(&mut lb, &mut rb, RATE as f32, 1.0, 1.0);
-            if k > (RATE as usize / block) {
-                // the last half second: what came back, minus what we played
+            if k > (RATE as usize * 2 / block) {
+                // the last second: what came back, minus what we played
                 heard_a.extend(la.iter().zip(&ca).map(|(x, y)| x - y));
                 heard_b.extend(lb.iter().zip(&cb).map(|(x, y)| x - y));
             }
@@ -374,6 +374,10 @@ mod tests {
         println!("A: {sa:?}\nB: {:?}", b.status.lock());
         assert!(sa.connected, "{sa:?}");
         assert_eq!(sa.players.len(), 2, "{sa:?}");
+        println!(
+            "A hears B's 1 kHz at {:.4}, its own 440 Hz at {:.6}; B hears A's 440 Hz at {:.4}, its own 1 kHz at {:.6}",
+            power(&heard_a, 1000.0), power(&heard_a, 440.0), power(&heard_b, 440.0), power(&heard_b, 1000.0)
+        );
         assert!(power(&heard_a, 1000.0) > 50.0 * power(&heard_a, 440.0), "A should hear B's 1 kHz, not its own 440 Hz");
         assert!(power(&heard_b, 440.0) > 50.0 * power(&heard_b, 1000.0), "B should hear A's 440 Hz, not its own 1 kHz");
         assert!(power(&heard_a, 1000.0) > 0.01, "A heard almost nothing");
