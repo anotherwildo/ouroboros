@@ -63,13 +63,20 @@ jobs:
           otool -L "$app/Contents/MacOS/Ouroboros" | grep -i opus && { echo "opus should be linked in"; exit 1; } || true
           (cd dist && ditto -c -k --keepParent Ouroboros "Ouroboros-$ver-macOS.zip")
           echo "ZIP=dist/Ouroboros-$ver-macOS.zip" >> $GITHUB_ENV
-      - name: Check the app starts
+      - name: Check the programs run
         run: |
-          # the standalone app with no audio device: it should come up, then we stop it
-          ./dist/Ouroboros/Ouroboros.app/Contents/MacOS/Ouroboros --backend dummy &
-          pid=$!; sleep 8
-          kill -0 $pid && echo "running" && kill $pid
-          ./dist/Ouroboros/ouroboros-jam --port 22999 & jp=$!; sleep 2; kill -0 $jp && kill $jp
+          set -e
+          # GitHub's Macs have no GPU, and the window needs one (every real Mac has one),
+          # so this checks that the app loads and runs on macOS, not that its window opens
+          ./dist/Ouroboros/Ouroboros.app/Contents/MacOS/Ouroboros --help > help.txt
+          grep -q -- "--backend" help.txt
+          # the jam server should start and keep running
+          ./dist/Ouroboros/ouroboros-jam --port 22999 > jam.txt 2>&1 & jp=$!
+          sleep 2
+          kill -0 $jp
+          kill $jp
+          grep -q "listening on UDP port 22999" jam.txt
+          echo "app and jam server run"
       - uses: actions/upload-artifact@v4
         with:
           name: Ouroboros-macOS
