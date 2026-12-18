@@ -3,11 +3,16 @@ name: macOS build
 # Builds Ouroboros for macOS (Apple Silicon and Intel in one), runs the tests,
 # and packages the app, the CLAP and VST3 plugins and the jam server in a zip.
 # Runs on pull requests and by hand; push a v* tag to also attach the zip to that release.
+# Pushes to the macos branch publish it as the "mac-beta" pre-release, at a link
+# that stays the same:
+#   https://github.com/anotherwildo/ouroboros/releases/download/mac-beta/Ouroboros-macOS-beta.zip
 on:
   workflow_dispatch:
   pull_request:
   push:
     tags: ["v*"]
+    # each push to the macos branch also refreshes the public Mac beta download
+    branches: [macos]
 
 permissions:
   contents: write
@@ -86,3 +91,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${GITHUB_REF_NAME}" "$ZIP" --clobber
+      - name: Publish the Mac beta
+        if: github.event_name == 'push' && github.ref == 'refs/heads/macos'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "$ZIP" Ouroboros-macOS-beta.zip
+          gh release delete mac-beta --cleanup-tag -y 2>/dev/null || true
+          gh release create mac-beta Ouroboros-macOS-beta.zip --prerelease --target "$GITHUB_SHA" \
+            --title "Ouroboros for macOS (beta)" \
+            --notes "A test build of Ouroboros for macOS (Apple Silicon and Intel): the app, the CLAP and VST3 plugins and the jam server. It isn't signed with an Apple developer account, so the first time, right-click the app and choose Open. Install notes are inside the zip. Please report problems at https://github.com/anotherwildo/ouroboros/issues. Built from $(git rev-parse --short HEAD) on $(date -u +%Y-%m-%d)."
