@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     env:
       # build Opus from source and link it in, so the app needs nothing installed
       LIBOPUS_STATIC: "1"
