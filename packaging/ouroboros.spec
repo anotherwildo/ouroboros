@@ -20,6 +20,7 @@ BuildRequires:  rust
 BuildRequires:  gcc
 BuildRequires:  pkgconfig(alsa)
 BuildRequires:  pkgconfig(jack)
+BuildRequires:  pkgconfig(opus)
 BuildRequires:  pkgconfig(x11)
 BuildRequires:  pkgconfig(x11-xcb)
 BuildRequires:  pkgconfig(xcb)
@@ -41,10 +42,11 @@ built on BeatPad's drum engine, and 99 memories.
 
 %build
 export CARGO_HOME=$PWD/.cargo-home
-cargo build --release --locked
+cargo build --release --locked -p ouroboros -p ouroboros-jam
 
 %install
 install -Dpm 0755 target/release/ouroboros %{buildroot}%{_bindir}/ouroboros
+install -Dpm 0755 target/release/ouroboros-jam %{buildroot}%{_bindir}/ouroboros-jam
 install -Dpm 0755 target/release/libouroboros.so %{buildroot}%{_prefix}/lib/clap/Ouroboros.clap
 mkdir -p %{buildroot}%{_prefix}/lib/vst3/Ouroboros.vst3/Contents/x86_64-linux
 ln -s ../../../../clap/Ouroboros.clap \
@@ -54,12 +56,13 @@ desktop-file-install --dir=%{buildroot}%{_datadir}/applications data/ouroboros.d
 
 %check
 export CARGO_HOME=$PWD/.cargo-home
-cargo test --release --locked --lib
+cargo test --release --locked --lib -p ouroboros -p ouroboros-jam
 
 %files
 %license LICENSE
-%doc README.md docs/MC6-PRO.md
+%doc README.md docs/MC6-PRO.md docs/JAM.md
 %{_bindir}/ouroboros
+%{_bindir}/ouroboros-jam
 %dir %{_prefix}/lib/clap
 %{_prefix}/lib/clap/Ouroboros.clap
 %dir %{_prefix}/lib/vst3

@@ -1,0 +1,15 @@
+# Runs the Ouroboros Jam server and starts it again after a reboot.
+#   docker compose -f jam/docker-compose.yml up -d --build
+# Set the session code in a file next to this one called .env:
+#   OUROBOROS_JAM_CODE=your-secret-code
+services:
+  ouroboros-jam:
+    build:
+      context: ..
+      dockerfile: jam/Dockerfile
+    container_name: ouroboros-jam
+    restart: unless-stopped
+    ports:
+      - "22150:22150/udp"
+    environment:
+      - OUROBOROS_JAM_CODE=${OUROBOROS_JAM_CODE:-}

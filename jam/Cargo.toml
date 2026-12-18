@@ -1,0 +1,19 @@
+[package]
+name = "ouroboros-jam"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Ouroboros Jam: play live with other musicians over the internet (the network side, and the session server)"
+
+[lib]
+name = "ouroboros_jam"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ouroboros-jam"
+path = "src/main.rs"
+
+[dependencies]
+opus = "0.3"
+rtrb = "0.3"
+parking_lot = "0.12"

@@ -145,10 +145,23 @@ Memories are saved in `~/.local/share/ouroboros/memories/01` … `99`, as
 in Bitwig or Audacity. Choosing an empty memory clears the tracks, like on the
 RC-600.
 
+## Jam: playing live together
+
+The **Jam** tab lets you play live with other people over the internet. Each
+player hears everyone else as they play, about 20–40 ms late for players
+within roughly 500–1,000 miles on wired connections. Join someone's session
+with their address and session code, or press **Host a session here**. For a
+server that's always on, run `ouroboros-jam` (or the Docker image in `jam/`)
+on a home server and forward UDP port 22150 to it. See [docs/JAM.md](docs/JAM.md).
+
 ## Building
 
     cargo xtask bundle ouroboros --release   # app, CLAP and VST3 in target/bundled
-    cargo test --release --lib
+    cargo build --release -p ouroboros-jam   # the jam server on its own
+    cargo test --release --workspace --lib
+
+Building needs the Opus library (`opus-devel` on Fedora, `libopus-dev` on
+Debian and Ubuntu, `opus` on Arch).
 
 It's written in Rust with [nih-plug](https://github.com/robbert-vdh/nih-plug)
 and egui. Footswitch input, the lights and MIDI clock go through the ALSA
