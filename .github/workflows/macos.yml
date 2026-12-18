@@ -50,7 +50,8 @@ jobs:
           out=dist/Ouroboros
           app=$out/Ouroboros.app
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          cp target/bundled/Ouroboros "$app/Contents/MacOS/Ouroboros"
+          # nih-plug's own .app holds the program; ours adds the icon and the microphone note
+          cp target/bundled/Ouroboros.app/Contents/MacOS/Ouroboros "$app/Contents/MacOS/Ouroboros"
           sed "s/@VERSION@/$ver/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           iconutil -c icns packaging/macos/Ouroboros.iconset -o "$app/Contents/Resources/Ouroboros.icns"
           cp -R target/bundled/Ouroboros.clap target/bundled/Ouroboros.vst3 target/bundled/ouroboros-jam "$out/"
