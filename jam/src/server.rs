@@ -167,6 +167,7 @@ impl Server {
 
     /// Runs until `stop` is set.
     pub fn run(mut self, stop: Arc<AtomicBool>) {
+        timely_thread();
         let frame = Duration::from_micros((FRAME as u64 * 1_000_000) / RATE as u64);
         let mut next_tick = Instant::now() + frame;
         let mut next_house = Instant::now();

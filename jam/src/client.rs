@@ -157,6 +157,7 @@ impl Net {
     }
 
     fn run(mut self) {
+        timely_thread();
         let addr = match resolve(&self.server) {
             Ok(a) => a,
             Err(e) => return self.fail(e),
@@ -340,6 +341,7 @@ mod tests {
         let addr = format!("127.0.0.1:{}", host.port);
         let (a, mut ea) = join(&addr, "test", "A");
         let (b, mut eb) = join(&addr, "test", "B");
+        timely_thread();
         let block = 256;
         let (mut heard_a, mut heard_b) = (Vec::new(), Vec::new());
         let start = Instant::now();
@@ -386,6 +388,7 @@ mod tests {
         let addr = format!("127.0.0.1:{}", host.port);
         let (_a, mut ea) = join(&addr, "", "A");
         let (_b, mut eb) = join(&addr, "", "B");
+        timely_thread();
         let block = 128;
         let start = Instant::now();
         let (mut sent_at, mut got_at) = (None, None);
@@ -426,6 +429,7 @@ mod tests {
     /// How long a 0.5 ms sleep really takes here (printed, for diagnosing slow machines).
     #[test]
     fn sleep_precision() {
+        timely_thread();
         let n = 200;
         let mut worst = Duration::ZERO;
         let t = Instant::now();
