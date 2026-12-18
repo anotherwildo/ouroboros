@@ -19,6 +19,8 @@ jobs:
       # build Opus from source and link it in, so the app needs nothing installed
       LIBOPUS_STATIC: "1"
       MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # the Opus source bundled with audiopus_sys asks for an old CMake; CMake 4 needs this to accept it
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
     steps:
       - uses: actions/checkout@v4
       - name: Rust for both Mac processors
