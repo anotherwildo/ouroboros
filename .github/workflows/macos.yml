@@ -26,7 +26,7 @@ jobs:
           rustup update stable
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Tools
-        run: brew install cmake librsvg || true
+        run: command -v cmake || brew install cmake
       - name: Tests
         run: cargo test --release --workspace --lib
       - name: Build (universal)
@@ -47,14 +47,7 @@ jobs:
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp target/bundled/Ouroboros "$app/Contents/MacOS/Ouroboros"
           sed "s/@VERSION@/$ver/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
-          if command -v rsvg-convert >/dev/null; then
-            mkdir icon.iconset
-            for s in 16 32 128 256 512; do
-              rsvg-convert -w $s -h $s data/ouroboros.svg -o icon.iconset/icon_${s}x${s}.png
-              rsvg-convert -w $((s*2)) -h $((s*2)) data/ouroboros.svg -o icon.iconset/icon_${s}x${s}@2x.png
-            done
-            iconutil -c icns icon.iconset -o "$app/Contents/Resources/Ouroboros.icns"
-          fi
+          iconutil -c icns packaging/macos/Ouroboros.iconset -o "$app/Contents/Resources/Ouroboros.icns"
           cp -R target/bundled/Ouroboros.clap target/bundled/Ouroboros.vst3 target/bundled/ouroboros-jam "$out/"
           cp packaging/macos/README-macOS.txt "$out/"
           # ad-hoc signatures: Apple Silicon won't run unsigned code at all
