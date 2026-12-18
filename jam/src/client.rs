@@ -356,6 +356,7 @@ mod tests {
             }
         }
         let sa = a.status.lock().clone();
+        println!("A: {sa:?}\nB: {:?}", b.status.lock());
         assert!(sa.connected, "{sa:?}");
         assert_eq!(sa.players.len(), 2, "{sa:?}");
         assert!(power(&heard_a, 1000.0) > 50.0 * power(&heard_a, 440.0), "A should hear B's 1 kHz, not its own 440 Hz");
@@ -400,6 +401,10 @@ mod tests {
         }
         let ms = (got_at.expect("B never heard A") - sent_at.unwrap()) as f32 * 1000.0 / RATE as f32;
         println!("loopback delay A → B: {ms:.1} ms");
+        for (n, c) in [("A", &_a), ("B", &_b)] {
+            let st = c.status.lock();
+            println!("{n}: buffer {:.0} ms, round trip {:.1} ms, lost {}, gaps {}", st.buffer_ms, st.rtt_ms, st.lost, st.underruns);
+        }
         assert!(ms < 40.0, "{ms} ms");
     }
 

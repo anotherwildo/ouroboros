@@ -30,7 +30,10 @@ jobs:
       - name: Tools
         run: command -v cmake || brew install cmake
       - name: Tests
-        run: cargo test --release --workspace --lib
+        run: |
+          cargo test --release -p ouroboros --lib
+          # the jam tests play audio in real time: one at a time, and show what they measured
+          cargo test --release -p ouroboros-jam --lib -- --test-threads=1 --nocapture
       - name: Build (universal)
         run: |
           cargo xtask bundle-universal ouroboros --release
