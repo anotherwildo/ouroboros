@@ -209,6 +209,7 @@ impl Net {
 
         // forget what was played while connecting, so we start without a backlog
         while self.from_audio.pop().is_ok() {}
+        let starved_at_start = self.stats.starved.load(Ordering::Relaxed);
         let mut enc = encoder();
         let mut dec = decoder();
         let mut jitter = Jitter::default();
@@ -225,6 +226,13 @@ impl Net {
         // have enough queued to last until the next pass
         let mut last_pass = Instant::now();
         let mut slow_pass = 0.0f32; // seconds, decays slowly
+        // extra frames kept ready for the audio thread: grows when it runs dry
+        // (an audio callback that comes in bursts), shrinks after a steady spell
+        let mut cushion = 0usize;
+        let mut starved_seen = starved_at_start;
+        let mut steady_since = Instant::now();
+        let mut flowing_since: Option<Instant> = None;
+        let mut last_grow = Instant::now();
 
         while !self.stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_micros(500));
@@ -268,7 +276,24 @@ impl Net {
             // keep the audio thread fed: a block's worth plus one frame
             let block = self.stats.block.load(Ordering::Relaxed).max(64) as usize;
             let pass_frames = (slow_pass * RATE as f32).ceil() as usize;
-            let want = (block + FRAME + pass_frames) * CHANNELS;
+            let starved = self.stats.starved.load(Ordering::Relaxed);
+            // only once audio has been flowing for a moment (before that the audio
+            // thread is always dry), and at most a step every 100 ms
+            let settled = flowing_since.map(|t| t.elapsed() > Duration::from_millis(200)).unwrap_or(false);
+            if starved != starved_seen && !settled {
+                starved_seen = starved;
+            } else if starved != starved_seen {
+                starved_seen = starved;
+                if last_grow.elapsed() > Duration::from_millis(100) {
+                    cushion = (cushion + 1).min(MAX_TARGET);
+                    last_grow = Instant::now();
+                }
+                steady_since = Instant::now();
+            } else if cushion > 0 && steady_since.elapsed() > Duration::from_secs(10) {
+                cushion -= 1;
+                steady_since = Instant::now();
+            }
+            let want = (block + FRAME * (1 + cushion) + pass_frames) * CHANNELS;
             let have = self.to_audio.buffer().capacity() - self.to_audio.slots();
             if have < want {
                 let mut f = [0.0f32; FRAME_SAMPLES];
@@ -282,6 +307,7 @@ impl Net {
                     for v in f {
                         let _ = self.to_audio.push(v);
                     }
+                    flowing_since.get_or_insert_with(Instant::now);
                 }
             }
 
@@ -291,7 +317,7 @@ impl Net {
                 let rate = self.stats.rate.load(Ordering::Relaxed);
                 let mut s = self.status.lock();
                 s.rtt_ms = rtt;
-                s.buffer_ms = jitter.target as f32 * FRAME_MS;
+                s.buffer_ms = (jitter.target + cushion) as f32 * FRAME_MS;
                 s.lost = jitter.lost;
                 s.underruns = jitter.underruns + self.stats.starved.load(Ordering::Relaxed);
                 s.wake_ms = slow_pass * 1000.0;
