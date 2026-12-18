@@ -6,6 +6,7 @@ pub mod beatpad;
 pub mod edit;
 pub mod fx;
 mod gui;
+mod support;
 pub mod looper;
 pub mod mc6;
 pub mod memory;

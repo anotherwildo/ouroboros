@@ -37,6 +37,7 @@ enum Tab {
     InputFx,
     Controller,
     Clock,
+    Help,
 }
 
 /// A track's waveform, cached until the audio changes.
@@ -60,6 +61,7 @@ struct Ui {
     out_peak: f32,
     confirm_program: bool,
     tempo_edit: Option<f64>,
+    wildo: Option<egui::TextureHandle>,
 }
 
 pub fn create(sh: Arc<Shared>, state: Arc<EguiState>) -> Option<Box<dyn Editor>> {
@@ -516,7 +518,7 @@ fn fx_editor(ui: &mut egui::Ui, fx: &mut FxSettings, id: (&str, usize), w: f32, 
 
 fn tabs(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
     ui.horizontal(|ui| {
-        for (t, name) in [(Tab::Rhythm, "Rhythm guide"), (Tab::InputFx, "Input FX"), (Tab::Controller, "MIDI controllers"), (Tab::Clock, "Clock & sync")] {
+        for (t, name) in [(Tab::Rhythm, "Rhythm guide"), (Tab::InputFx, "Input FX"), (Tab::Controller, "MIDI controllers"), (Tab::Clock, "Clock & sync"), (Tab::Help, "Help")] {
             if toggle(ui, st.tab == t, name, GOLD).clicked() {
                 st.tab = t;
             }
@@ -533,7 +535,14 @@ fn tabs(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
         }
         Tab::Controller => controller_tab(ui, sh, st),
         Tab::Clock => clock_tab(ui, sh),
+        Tab::Help => help_tab(ui, st),
     });
+}
+
+fn help_tab(ui: &mut egui::Ui, st: &mut Ui) {
+    ui.add_space(6.0);
+    let guide = ("Setup guide, MIDI controllers and the MC6 Pro bank", "https://github.com/anotherwildo/ouroboros#readme");
+    crate::support::panel(ui, &mut st.wildo, "Ouroboros", GOLD, 128.0, guide);
 }
 
 fn rhythm_tab(ui: &mut egui::Ui, sh: &Arc<Shared>) {
