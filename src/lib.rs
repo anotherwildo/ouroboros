@@ -6,6 +6,7 @@ pub mod beatpad;
 pub mod edit;
 pub mod fx;
 mod gui;
+pub use ouroboros_jam as jam;
 mod support;
 pub mod looper;
 pub mod mc6;
@@ -22,7 +23,7 @@ use nih_plug_egui::EguiState;
 use parking_lot::Mutex;
 use rhythm::{Rhythm, RhythmSettings};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,11 +38,99 @@ pub struct Shared {
     pub memory_name: Mutex<String>,
     pub rhythm_request: Mutex<Option<RhythmSettings>>,
     pub status: Mutex<Option<(String, Instant)>>,
+    pub jam: Mutex<JamState>,
+    /// hands new jam audio ends (or none, to stop) to the audio thread
+    pub jam_swap: Mutex<Option<Option<jam::client::AudioEnds>>>,
+    /// send and listen levels, as f32 bits
+    pub jam_send: AtomicU32,
+    pub jam_listen: AtomicU32,
     worker_started: AtomicBool,
     changed: AtomicBool,
 }
 
+/// Jam settings kept between runs.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JamSettings {
+    pub server: String,
+    pub code: String,
+    pub name: String,
+    pub host_port: u16,
+    pub send: f32,
+    pub listen: f32,
+}
+
+impl Default for JamSettings {
+    fn default() -> Self {
+        Self {
+            server: String::new(),
+            code: String::new(),
+            name: std::env::var("USER").unwrap_or_default(),
+            host_port: jam::DEFAULT_PORT,
+            send: 1.0,
+            listen: 1.0,
+        }
+    }
+}
+
+/// The jam as the screen sees it.
+#[derive(Default)]
+pub struct JamState {
+    pub settings: JamSettings,
+    pub client: Option<jam::client::Client>,
+    pub hosted: Option<jam::server::Hosted>,
+    pub log: Arc<Mutex<Vec<String>>>,
+}
+
 impl Shared {
+    /// Joins a session (hosting one here first when `host` is set).
+    pub fn jam_start(&self, host: bool) {
+        let mut j = self.jam.lock();
+        j.client = None;
+        j.hosted = None;
+        let s = j.settings.clone();
+        let server = if host {
+            let log = j.log.clone();
+            let logger = Box::new(move |m: String| {
+                let mut l = log.lock();
+                l.push(m);
+                let n = l.len();
+                if n > 50 {
+                    l.drain(..n - 50);
+                }
+            });
+            match jam::server::spawn(s.host_port, &s.code, logger) {
+                Ok(h) => {
+                    let addr = format!("127.0.0.1:{}", h.port);
+                    j.hosted = Some(h);
+                    addr
+                }
+                Err(e) => {
+                    drop(j);
+                    self.say(format!("Couldn't host on port {}: {e}", s.host_port));
+                    return;
+                }
+            }
+        } else {
+            s.server.clone()
+        };
+        let (client, ends) = jam::client::join(&server, &s.code, &s.name);
+        j.client = Some(client);
+        *self.jam_swap.lock() = Some(Some(ends));
+    }
+
+    pub fn jam_stop(&self) {
+        let mut j = self.jam.lock();
+        j.client = None;
+        j.hosted = None;
+        *self.jam_swap.lock() = Some(None);
+    }
+
+    pub fn jam_levels(&self, send: f32, listen: f32) {
+        self.jam_send.store(send.to_bits(), Ordering::Relaxed);
+        self.jam_listen.store(listen.to_bits(), Ordering::Relaxed);
+    }
+
     pub fn say(&self, s: impl Into<String>) {
         *self.status.lock() = Some((s.into(), Instant::now()));
     }
@@ -61,6 +150,7 @@ pub struct AppState {
     pub midi: MidiSettings,
     pub mapping: Option<Mapping>,
     pub memory: usize,
+    pub jam: JamSettings,
 }
 
 impl AppState {
@@ -73,6 +163,7 @@ impl AppState {
             midi: sh.midi.settings.lock().clone(),
             mapping: Some(sh.midi.mapping.lock().clone()),
             memory: l.memory,
+            jam: sh.jam.lock().settings.clone(),
         }
     }
 
@@ -90,6 +181,8 @@ impl AppState {
             }
         }
         *sh.midi.settings.lock() = self.midi;
+        sh.jam_levels(self.jam.send, self.jam.listen);
+        sh.jam.lock().settings = self.jam;
         if let Some(m) = self.mapping {
             *sh.midi.mapping.lock() = m;
         }
@@ -136,6 +229,7 @@ pub struct Ouroboros {
     shared: Arc<Shared>,
     follower: ClockFollower,
     was_running: bool,
+    jam: Option<jam::client::AudioEnds>,
 }
 
 impl Default for Ouroboros {
@@ -149,6 +243,10 @@ impl Default for Ouroboros {
             memory_name: Mutex::new(String::new()),
             rhythm_request: Mutex::new(None),
             status: Mutex::new(None),
+            jam: Mutex::new(JamState::default()),
+            jam_swap: Mutex::new(None),
+            jam_send: AtomicU32::new(1.0f32.to_bits()),
+            jam_listen: AtomicU32::new(1.0f32.to_bits()),
             worker_started: AtomicBool::new(false),
             changed: AtomicBool::new(false),
         });
@@ -164,7 +262,7 @@ impl Default for Ouroboros {
             editor_state: EguiState::from_size(gui::WIDTH, gui::HEIGHT),
             state: StateField(shared.clone()),
         });
-        Self { params, shared, follower: ClockFollower::default(), was_running: false }
+        Self { params, shared, follower: ClockFollower::default(), was_running: false, jam: None }
     }
 }
 
@@ -332,12 +430,26 @@ impl Plugin for Ouroboros {
             ClockSource::Internal => ExtClock::default(),
         };
         let chans = buffer.as_slice();
+        if let Some(mut swap) = self.shared.jam_swap.try_lock() {
+            if let Some(ends) = swap.take() {
+                self.jam = ends;
+            }
+        }
+        let send = f32::from_bits(self.shared.jam_send.load(Ordering::Relaxed));
+        let listen = f32::from_bits(self.shared.jam_listen.load(Ordering::Relaxed));
         if chans.len() >= 2 {
             let (a, b) = chans.split_at_mut(1);
             l.process(a[0], b[0], ext);
+            // the jam: send what you hear of yourself, then add the others
+            if let Some(j) = self.jam.as_mut() {
+                j.process(a[0], b[0], sr as f32, send, listen);
+            }
         } else if let Some(c) = chans.first_mut() {
             let mut r = c.to_vec();
             l.process(c, &mut r, ext);
+            if let Some(j) = self.jam.as_mut() {
+                j.process(c, &mut r, sr as f32, send, listen);
+            }
         }
 
         // MIDI clock out

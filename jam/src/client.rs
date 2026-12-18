@@ -1,0 +1,425 @@
+//! A player's side of a jam: a network thread that encodes what you play and
+//! sends it to the server, and plays back the mix of everyone else. The audio
+//! thread only touches two lock-free ring buffers ([`AudioEnds`]).
+
+use super::proto::{Packet, Player, VERSION};
+use super::*;
+use parking_lot::Mutex;
+use rtrb::{Consumer, Producer, RingBuffer};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How the connection is doing, for the Jam tab.
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    pub connecting: bool,
+    pub connected: bool,
+    pub my_id: u8,
+    pub players: Vec<Player>,
+    /// round trip to the server, ms
+    pub rtt_ms: f32,
+    /// what we hold back to smooth out the network, ms
+    pub buffer_ms: f32,
+    pub lost: u32,
+    pub underruns: u32,
+    pub error: Option<String>,
+}
+
+impl Status {
+    /// Roughly how late you hear the others, in ms: the network both ways,
+    /// the buffering, a frame at each end, and the audio block.
+    /// (Measured on one machine: 24 ms heard, against 28 ms estimated.)
+    pub fn delay_ms(&self, block: u32) -> f32 {
+        self.rtt_ms + self.buffer_ms + FRAME_MS * 2.0 + block as f32 * 1000.0 / RATE as f32
+    }
+}
+
+/// Counters the audio thread updates.
+#[derive(Default)]
+pub struct AudioStats {
+    pub block: AtomicU32,
+    pub rate: AtomicU32,
+    pub starved: AtomicU32,
+}
+
+/// The audio thread's ends of the jam.
+pub struct AudioEnds {
+    to_net: Producer<f32>,
+    from_net: Consumer<f32>,
+    pub stats: Arc<AudioStats>,
+}
+
+impl AudioEnds {
+    /// Sends what's in `l`/`r` (scaled by `send`) and adds the others (scaled by `listen`).
+    pub fn process(&mut self, l: &mut [f32], r: &mut [f32], rate: f32, send: f32, listen: f32) {
+        self.stats.block.store(l.len() as u32, Ordering::Relaxed);
+        self.stats.rate.store(rate as u32, Ordering::Relaxed);
+        if rate as u32 != RATE {
+            return;
+        }
+        let mut starved = false;
+        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+            if self.to_net.slots() >= 2 {
+                let _ = self.to_net.push(*a * send);
+                let _ = self.to_net.push(*b * send);
+            }
+            if self.from_net.slots() >= 2 {
+                let x = self.from_net.pop().unwrap_or(0.0);
+                let y = self.from_net.pop().unwrap_or(0.0);
+                *a += x * listen;
+                *b += y * listen;
+            } else {
+                starved = true;
+            }
+        }
+        if starved {
+            self.stats.starved.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The GUI's end: drop it (or call [`Client::leave`]) to leave the session.
+pub struct Client {
+    stop: Arc<AtomicBool>,
+    pub status: Arc<Mutex<Status>>,
+    pub stats: Arc<AudioStats>,
+}
+
+impl Client {
+    pub fn leave(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
+/// Starts joining `server` ("host" or "host:port"). Returns at once; watch
+/// `status` for how it goes.
+pub fn join(server: &str, code: &str, name: &str) -> (Client, AudioEnds) {
+    // a second of audio each way is far more than ever needed
+    let (to_net, from_audio) = RingBuffer::<f32>::new(RATE as usize * CHANNELS);
+    let (to_audio, from_net) = RingBuffer::<f32>::new(RATE as usize * CHANNELS);
+    let stats = Arc::new(AudioStats::default());
+    let status = Arc::new(Mutex::new(Status { connecting: true, ..Default::default() }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let net = Net {
+        server: server.trim().to_string(),
+        code: code.trim().to_string(),
+        name: name.trim().to_string(),
+        from_audio,
+        to_audio,
+        stats: stats.clone(),
+        status: status.clone(),
+        stop: stop.clone(),
+    };
+    let _ = std::thread::Builder::new().name("ouroboros-jam".into()).spawn(move || net.run());
+    (Client { stop, status, stats: stats.clone() }, AudioEnds { to_net, from_net, stats })
+}
+
+struct Net {
+    server: String,
+    code: String,
+    name: String,
+    from_audio: Consumer<f32>,
+    to_audio: Producer<f32>,
+    stats: Arc<AudioStats>,
+    status: Arc<Mutex<Status>>,
+    stop: Arc<AtomicBool>,
+}
+
+fn resolve(server: &str) -> Result<SocketAddr, String> {
+    let with_port = if server.rsplit_once(':').map(|(_, p)| p.parse::<u16>().is_ok()).unwrap_or(false) {
+        server.to_string()
+    } else {
+        format!("{server}:{DEFAULT_PORT}")
+    };
+    with_port
+        .to_socket_addrs()
+        .map_err(|e| format!("Couldn't find {server}: {e}"))?
+        .find(|a| a.is_ipv4())
+        .ok_or_else(|| format!("Couldn't find {server}"))
+}
+
+impl Net {
+    fn fail(&self, msg: String) {
+        let mut s = self.status.lock();
+        s.connecting = false;
+        s.connected = false;
+        s.error = Some(msg);
+    }
+
+    fn run(mut self) {
+        let addr = match resolve(&self.server) {
+            Ok(a) => a,
+            Err(e) => return self.fail(e),
+        };
+        let sock = match UdpSocket::bind(("0.0.0.0", 0)).and_then(|s| s.connect(addr).map(|_| s)) {
+            Ok(s) => s,
+            Err(e) => return self.fail(format!("Couldn't open a network connection: {e}")),
+        };
+        let epoch = Instant::now();
+        let mut buf = Vec::with_capacity(1500);
+        let mut rx = [0u8; 2048];
+        let send = |p: &Packet, buf: &mut Vec<u8>| {
+            p.encode(buf);
+            let _ = sock.send(buf);
+        };
+
+        // knock until the server answers
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+        let hello = Packet::Hello { version: VERSION, code: self.code.clone(), name: self.name.clone() };
+        let started = Instant::now();
+        let my_id = loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            if started.elapsed() > Duration::from_secs(6) {
+                return self.fail(format!(
+                    "No answer from {addr}. Check the address, that the session is running, \
+                     and that UDP port {} is open on the host's router.",
+                    addr.port()
+                ));
+            }
+            send(&hello, &mut buf);
+            match sock.recv(&mut rx) {
+                Ok(n) => match Packet::decode(&rx[..n]) {
+                    Some(Packet::Welcome { id }) => break id,
+                    Some(Packet::Refused { reason }) => return self.fail(reason),
+                    _ => {}
+                },
+                Err(_) => continue,
+            }
+        };
+        {
+            let mut s = self.status.lock();
+            s.connecting = false;
+            s.connected = true;
+            s.my_id = my_id;
+            s.error = None;
+        }
+
+        // forget what was played while connecting, so we start without a backlog
+        while self.from_audio.pop().is_ok() {}
+        let mut enc = encoder();
+        let mut dec = decoder();
+        let mut jitter = Jitter::default();
+        let mut seq: u32 = 0;
+        let mut frame = [0.0f32; FRAME_SAMPLES];
+        let mut packet = vec![0u8; MAX_PACKET];
+        let mut last_heard = Instant::now();
+        let mut next_ping = Instant::now();
+        let mut rtt = 0.0f32;
+        // socket timeouts can be coarse (8 ms on some kernels), so poll and sleep briefly instead
+        let _ = sock.set_nonblocking(true);
+
+        while !self.stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_micros(500));
+            // what you play → server
+            while self.from_audio.slots() >= FRAME_SAMPLES {
+                for v in frame.iter_mut() {
+                    *v = self.from_audio.pop().unwrap_or(0.0);
+                }
+                if let Ok(n) = enc.encode_float(&frame, &mut packet) {
+                    send(&Packet::Audio { seq, data: packet[..n].to_vec() }, &mut buf);
+                    seq = seq.wrapping_add(1);
+                }
+            }
+
+            // server → us
+            while let Ok(n) = sock.recv(&mut rx) {
+                last_heard = Instant::now();
+                match Packet::decode(&rx[..n]) {
+                    Some(Packet::Audio { seq, data }) => jitter.push(seq, data),
+                    Some(Packet::Ping { t_us }) => send(&Packet::Pong { t_us }, &mut buf),
+                    Some(Packet::Pong { t_us }) => {
+                        let now = epoch.elapsed().as_micros() as u64;
+                        let ms = now.saturating_sub(t_us) as f32 / 1000.0;
+                        rtt = if rtt == 0.0 { ms } else { rtt * 0.8 + ms * 0.2 };
+                    }
+                    Some(Packet::Roster { players }) => self.status.lock().players = players,
+                    Some(Packet::Refused { reason }) => {
+                        return self.fail(reason);
+                    }
+                    _ => {}
+                }
+                if self.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+
+            // keep the audio thread fed: a block's worth plus one frame
+            let block = self.stats.block.load(Ordering::Relaxed).max(64) as usize;
+            let want = (block + FRAME) * CHANNELS;
+            let have = self.to_audio.buffer().capacity() - self.to_audio.slots();
+            if have < want {
+                let mut f = [0.0f32; FRAME_SAMPLES];
+                for _ in 0..(want - have).div_ceil(FRAME_SAMPLES) {
+                    if jitter.pull(&mut dec, &mut f) == Pulled::Empty {
+                        break;
+                    }
+                    if self.to_audio.slots() < FRAME_SAMPLES {
+                        break;
+                    }
+                    for v in f {
+                        let _ = self.to_audio.push(v);
+                    }
+                }
+            }
+
+            if Instant::now() >= next_ping {
+                next_ping = Instant::now() + Duration::from_millis(500);
+                send(&Packet::Ping { t_us: epoch.elapsed().as_micros() as u64 }, &mut buf);
+                let rate = self.stats.rate.load(Ordering::Relaxed);
+                let mut s = self.status.lock();
+                s.rtt_ms = rtt;
+                s.buffer_ms = jitter.target as f32 * FRAME_MS;
+                s.lost = jitter.lost;
+                s.underruns = jitter.underruns + self.stats.starved.load(Ordering::Relaxed);
+                s.error = if rate != 0 && rate != RATE {
+                    Some(format!("Jam needs the audio at 48 kHz (it's at {} Hz now)", rate))
+                } else if last_heard.elapsed() > Duration::from_secs(3) {
+                    Some("Lost touch with the server…".into())
+                } else {
+                    None
+                };
+                if last_heard.elapsed() > Duration::from_secs(10) {
+                    drop(s);
+                    return self.fail("The connection to the session was lost".into());
+                }
+            }
+        }
+        send(&Packet::Bye, &mut buf);
+        let mut s = self.status.lock();
+        s.connected = false;
+        s.connecting = false;
+        s.players.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Power of `freq` in a block, by Goertzel.
+    fn power(x: &[f32], freq: f32) -> f32 {
+        let w = std::f32::consts::TAU * freq / RATE as f32;
+        let c = 2.0 * w.cos();
+        let (mut s1, mut s2) = (0.0f32, 0.0f32);
+        for &v in x {
+            let s = v + c * s1 - s2;
+            s2 = s1;
+            s1 = s;
+        }
+        (s1 * s1 + s2 * s2 - c * s1 * s2) / (x.len() as f32 * x.len() as f32)
+    }
+
+    /// Two players on this machine, each playing a different note: each should
+    /// hear the other's note and not their own.
+    #[test]
+    fn two_players_hear_each_other() {
+        let host = server::spawn(0, "test", Box::new(|_| {})).unwrap();
+        let addr = format!("127.0.0.1:{}", host.port);
+        let (a, mut ea) = join(&addr, "test", "A");
+        let (b, mut eb) = join(&addr, "test", "B");
+        let block = 256;
+        let (mut heard_a, mut heard_b) = (Vec::new(), Vec::new());
+        let start = Instant::now();
+        let mut n = 0usize;
+        // 1.5 s of audio, in real time
+        for k in 0..(RATE as usize * 3 / 2 / block) {
+            let mut la = vec![0.0f32; block];
+            let mut lb = vec![0.0f32; block];
+            for i in 0..block {
+                let t = (n + i) as f32 / RATE as f32;
+                la[i] = (t * 440.0 * std::f32::consts::TAU).sin() * 0.4;
+                lb[i] = (t * 1000.0 * std::f32::consts::TAU).sin() * 0.4;
+            }
+            n += block;
+            let (mut ra, mut rb) = (la.clone(), lb.clone());
+            let (ca, cb) = (la.clone(), lb.clone());
+            ea.process(&mut la, &mut ra, RATE as f32, 1.0, 1.0);
+            eb.process(&mut lb, &mut rb, RATE as f32, 1.0, 1.0);
+            if k > (RATE as usize / block) {
+                // the last half second: what came back, minus what we played
+                heard_a.extend(la.iter().zip(&ca).map(|(x, y)| x - y));
+                heard_b.extend(lb.iter().zip(&cb).map(|(x, y)| x - y));
+            }
+            let due = start + Duration::from_micros(((k + 1) * block) as u64 * 1_000_000 / RATE as u64);
+            if let Some(w) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(w);
+            }
+        }
+        let sa = a.status.lock().clone();
+        assert!(sa.connected, "{sa:?}");
+        assert_eq!(sa.players.len(), 2, "{sa:?}");
+        assert!(power(&heard_a, 1000.0) > 50.0 * power(&heard_a, 440.0), "A should hear B's 1 kHz, not its own 440 Hz");
+        assert!(power(&heard_b, 440.0) > 50.0 * power(&heard_b, 1000.0), "B should hear A's 440 Hz, not its own 1 kHz");
+        assert!(power(&heard_a, 1000.0) > 0.01, "A heard almost nothing");
+        drop(b);
+        drop(a);
+    }
+
+    /// A click from A reaches B quickly over this machine's own network.
+    #[test]
+    fn delay_on_loopback() {
+        let host = server::spawn(0, "", Box::new(|_| {})).unwrap();
+        let addr = format!("127.0.0.1:{}", host.port);
+        let (_a, mut ea) = join(&addr, "", "A");
+        let (_b, mut eb) = join(&addr, "", "B");
+        let block = 128;
+        let start = Instant::now();
+        let (mut sent_at, mut got_at) = (None, None);
+        for k in 0..(RATE as usize * 2 / block) {
+            let mut la = vec![0.0f32; block];
+            // a burst of tone after one second
+            if k * block >= RATE as usize && k * block < RATE as usize + 2400 {
+                for (i, v) in la.iter_mut().enumerate() {
+                    *v = ((k * block + i) as f32 * 0.2).sin() * 0.5;
+                }
+                sent_at.get_or_insert(k * block);
+            }
+            let mut ra = la.clone();
+            ea.process(&mut la, &mut ra, RATE as f32, 1.0, 1.0);
+            let (mut lb, mut rb) = (vec![0.0f32; block], vec![0.0f32; block]);
+            eb.process(&mut lb, &mut rb, RATE as f32, 1.0, 1.0);
+            if sent_at.is_some() && got_at.is_none() {
+                if let Some(i) = lb.iter().position(|v| v.abs() > 0.1) {
+                    got_at = Some(k * block + i);
+                }
+            }
+            let due = start + Duration::from_micros(((k + 1) * block) as u64 * 1_000_000 / RATE as u64);
+            if let Some(w) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(w);
+            }
+        }
+        let ms = (got_at.expect("B never heard A") - sent_at.unwrap()) as f32 * 1000.0 / RATE as f32;
+        println!("loopback delay A → B: {ms:.1} ms");
+        assert!(ms < 40.0, "{ms} ms");
+    }
+
+    #[test]
+    fn wrong_code_is_refused() {
+        let host = server::spawn(0, "right", Box::new(|_| {})).unwrap();
+        let (c, _e) = join(&format!("127.0.0.1:{}", host.port), "wrong", "X");
+        let t = Instant::now();
+        while c.status.lock().connecting && t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let s = c.status.lock().clone();
+        assert!(!s.connected);
+        assert_eq!(s.error.as_deref(), Some("Wrong session code"));
+    }
+
+    #[test]
+    fn addresses() {
+        assert_eq!(resolve("127.0.0.1").unwrap().port(), DEFAULT_PORT);
+        assert_eq!(resolve("127.0.0.1:9000").unwrap().port(), 9000);
+        assert!(resolve("no-such-host.invalid").is_err());
+    }
+}

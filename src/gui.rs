@@ -37,6 +37,7 @@ enum Tab {
     InputFx,
     Controller,
     Clock,
+    Jam,
     Help,
 }
 
@@ -518,7 +519,7 @@ fn fx_editor(ui: &mut egui::Ui, fx: &mut FxSettings, id: (&str, usize), w: f32, 
 
 fn tabs(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
     ui.horizontal(|ui| {
-        for (t, name) in [(Tab::Rhythm, "Rhythm guide"), (Tab::InputFx, "Input FX"), (Tab::Controller, "MIDI controllers"), (Tab::Clock, "Clock & sync"), (Tab::Help, "Help")] {
+        for (t, name) in [(Tab::Rhythm, "Rhythm guide"), (Tab::InputFx, "Input FX"), (Tab::Controller, "MIDI controllers"), (Tab::Clock, "Clock & sync"), (Tab::Jam, "Jam"), (Tab::Help, "Help")] {
             if toggle(ui, st.tab == t, name, GOLD).clicked() {
                 st.tab = t;
             }
@@ -535,8 +536,133 @@ fn tabs(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
         }
         Tab::Controller => controller_tab(ui, sh, st),
         Tab::Clock => clock_tab(ui, sh),
+        Tab::Jam => jam_tab(ui, sh),
         Tab::Help => help_tab(ui, st),
     });
+}
+
+fn jam_tab(ui: &mut egui::Ui, sh: &Arc<Shared>) {
+    let mut j = sh.jam.lock();
+    let status = j.client.as_ref().map(|c| c.status.lock().clone());
+    let block = j.client.as_ref().map(|c| c.stats.block.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+    let hosting = j.hosted.as_ref().map(|h| h.port);
+    let in_session = status.as_ref().map(|s| s.connected || s.connecting).unwrap_or(false);
+    let (mut start, mut stop) = (None, false);
+    let before = (j.settings.send, j.settings.listen);
+    ui.columns(2, |cols| {
+        let ui = &mut cols[0];
+        ui.label(RichText::new("Play live with other people").strong());
+        ui.label(
+            RichText::new("Everyone hears everyone else as they play. Best with players within about 500–1,000 miles, on wired Ethernet.")
+                .small()
+                .color(DIM),
+        );
+        ui.add_space(4.0);
+        egui::Grid::new("jam-form").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+            ui.label("Your name");
+            ui.add_enabled(!in_session, egui::TextEdit::singleline(&mut j.settings.name).desired_width(220.0));
+            ui.end_row();
+            ui.label("Session code");
+            ui.add_enabled(!in_session, egui::TextEdit::singleline(&mut j.settings.code).desired_width(220.0).hint_text("optional"));
+            ui.end_row();
+            ui.label("Server");
+            ui.add_enabled(
+                !in_session,
+                egui::TextEdit::singleline(&mut j.settings.server).desired_width(220.0).hint_text("jam.example.net or 192.168.1.20"),
+            );
+            ui.end_row();
+            ui.label("Host port");
+            ui.add_enabled(!in_session, egui::DragValue::new(&mut j.settings.host_port).range(1024..=65535));
+            ui.end_row();
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if in_session {
+                if ui.button(if hosting.is_some() { "End session" } else { "Leave" }).clicked() {
+                    stop = true;
+                }
+            } else {
+                if ui.add_enabled(!j.settings.server.trim().is_empty(), egui::Button::new("Join")).clicked() {
+                    start = Some(false);
+                }
+                if ui.button("Host a session here").clicked() {
+                    start = Some(true);
+                }
+            }
+        });
+
+        let ui = &mut cols[1];
+        ui.horizontal(|ui| {
+            ui.label("Send");
+            ui.add(egui::Slider::new(&mut j.settings.send, 0.0..=1.5))
+                .on_hover_text("How loud you are to the others. You send your input and your loops.");
+            ui.add_space(8.0);
+            ui.label("Others");
+            ui.add(egui::Slider::new(&mut j.settings.listen, 0.0..=2.0)).on_hover_text("How loud the others are to you");
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new("Session").strong());
+        if let Some(port) = hosting {
+            ui.label(format!("Hosting on UDP port {port}. Others join with this computer's address."));
+        }
+        match &status {
+            None => {
+                ui.label(RichText::new("Not in a session.").color(DIM));
+            }
+            Some(s) if s.connecting => {
+                ui.label("Connecting…");
+            }
+            Some(s) if s.connected && s.players.len() <= 1 => {
+                ui.label(format!("In the session. Waiting for others to join… (round trip to the server {:.0} ms)", s.rtt_ms));
+            }
+            Some(s) if s.connected => {
+                let delay = s.delay_ms(block);
+                let col = if delay < 30.0 { PLAY } else if delay < 50.0 { DUB } else { REC };
+                ui.label(RichText::new(format!("You hear the others about {delay:.0} ms late")).color(col));
+                ui.label(
+                    RichText::new(format!(
+                        "Round trip to the server {:.0} ms · buffer {:.0} ms · lost {} · gaps {}",
+                        s.rtt_ms, s.buffer_ms, s.lost, s.underruns
+                    ))
+                    .small()
+                    .color(DIM),
+                );
+                if delay >= 50.0 {
+                    ui.label(RichText::new("That's too late to play tightly together. Wired connections help.").small().color(DIM));
+                }
+                ui.add_space(4.0);
+                egui::Grid::new("jam-players").num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
+                    for p in &s.players {
+                        let me = p.id == s.my_id;
+                        ui.label(if me { RichText::new(format!("{} (you)", p.name)).strong() } else { RichText::new(&p.name) });
+                        ui.label(RichText::new(format!("{} ms to server", p.rtt_ms)).small().color(DIM));
+                        ui.end_row();
+                    }
+                });
+            }
+            Some(_) => {}
+        }
+        if let Some(e) = status.as_ref().and_then(|s| s.error.clone()) {
+            ui.label(RichText::new(e).color(REC));
+        }
+        let log = j.log.lock();
+        if hosting.is_some() && !log.is_empty() {
+            ui.add_space(4.0);
+            for line in log.iter().rev().take(5) {
+                ui.label(RichText::new(line).small().color(DIM));
+            }
+        }
+    });
+    if (j.settings.send, j.settings.listen) != before {
+        sh.jam_levels(j.settings.send, j.settings.listen);
+    }
+    drop(j);
+    if let Some(host) = start {
+        sh.jam_start(host);
+    }
+    if stop {
+        sh.jam_stop();
+    }
 }
 
 fn help_tab(ui: &mut egui::Ui, st: &mut Ui) {
