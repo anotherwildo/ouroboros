@@ -24,6 +24,8 @@ pub struct Status {
     pub buffer_ms: f32,
     pub lost: u32,
     pub underruns: u32,
+    /// the longest the network thread has recently gone without running, ms
+    pub wake_ms: f32,
     pub error: Option<String>,
 }
 
@@ -32,7 +34,7 @@ impl Status {
     /// the buffering, a frame at each end, and the audio block.
     /// (Measured on one machine: 24 ms heard, against 28 ms estimated.)
     pub fn delay_ms(&self, block: u32) -> f32 {
-        self.rtt_ms + self.buffer_ms + FRAME_MS * 2.0 + block as f32 * 1000.0 / RATE as f32
+        self.rtt_ms + self.buffer_ms + self.wake_ms + FRAME_MS * 2.0 + block as f32 * 1000.0 / RATE as f32
     }
 }
 
@@ -217,9 +219,18 @@ impl Net {
         let mut rtt = 0.0f32;
         // socket timeouts can be coarse (8 ms on some kernels), so poll and sleep briefly instead
         let _ = sock.set_nonblocking(true);
+        // how long a pass of this loop really takes: short sleeps can last much
+        // longer than asked (busy or virtual machines), and the audio thread must
+        // have enough queued to last until the next pass
+        let mut last_pass = Instant::now();
+        let mut slow_pass = 0.0f32; // seconds, decays slowly
 
         while !self.stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_micros(500));
+            let now = Instant::now();
+            let pass = (now - last_pass).as_secs_f32();
+            last_pass = now;
+            slow_pass = if pass > slow_pass { pass } else { slow_pass * 0.999 + pass * 0.001 };
             // what you play → server
             while self.from_audio.slots() >= FRAME_SAMPLES {
                 for v in frame.iter_mut() {
@@ -255,7 +266,8 @@ impl Net {
 
             // keep the audio thread fed: a block's worth plus one frame
             let block = self.stats.block.load(Ordering::Relaxed).max(64) as usize;
-            let want = (block + FRAME) * CHANNELS;
+            let pass_frames = (slow_pass * RATE as f32).ceil() as usize;
+            let want = (block + FRAME + pass_frames) * CHANNELS;
             let have = self.to_audio.buffer().capacity() - self.to_audio.slots();
             if have < want {
                 let mut f = [0.0f32; FRAME_SAMPLES];
@@ -281,6 +293,7 @@ impl Net {
                 s.buffer_ms = jitter.target as f32 * FRAME_MS;
                 s.lost = jitter.lost;
                 s.underruns = jitter.underruns + self.stats.starved.load(Ordering::Relaxed);
+                s.wake_ms = slow_pass * 1000.0;
                 s.error = if rate != 0 && rate != RATE {
                     Some(format!("Jam needs the audio at 48 kHz (it's at {} Hz now)", rate))
                 } else if last_heard.elapsed() > Duration::from_secs(3) {
@@ -403,9 +416,25 @@ mod tests {
         println!("loopback delay A → B: {ms:.1} ms");
         for (n, c) in [("A", &_a), ("B", &_b)] {
             let st = c.status.lock();
-            println!("{n}: buffer {:.0} ms, round trip {:.1} ms, lost {}, gaps {}", st.buffer_ms, st.rtt_ms, st.lost, st.underruns);
+            println!("{n}: buffer {:.0} ms, round trip {:.1} ms, lost {}, gaps {}, wake {:.1} ms", st.buffer_ms, st.rtt_ms, st.lost, st.underruns, st.wake_ms);
         }
-        assert!(ms < 40.0, "{ms} ms");
+        // on a machine whose threads wake late, allow for that (it shows in the Jam tab too)
+        let wake = _a.status.lock().wake_ms.max(_b.status.lock().wake_ms);
+        assert!(ms < 40.0 + 3.0 * wake, "{ms} ms (threads woke up to {wake:.1} ms late)");
+    }
+
+    /// How long a 0.5 ms sleep really takes here (printed, for diagnosing slow machines).
+    #[test]
+    fn sleep_precision() {
+        let n = 200;
+        let mut worst = Duration::ZERO;
+        let t = Instant::now();
+        for _ in 0..n {
+            let a = Instant::now();
+            std::thread::sleep(Duration::from_micros(500));
+            worst = worst.max(a.elapsed());
+        }
+        println!("0.5 ms sleep: average {:?}, worst {:?}", t.elapsed() / n, worst);
     }
 
     #[test]
