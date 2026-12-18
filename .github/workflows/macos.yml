@@ -1,0 +1,82 @@
+name: macOS build
+
+# Builds Ouroboros for macOS (Apple Silicon and Intel in one), runs the tests,
+# and packages the app, the CLAP and VST3 plugins and the jam server in a zip.
+# Runs on pull requests and by hand; push a v* tag to also attach the zip to that release.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-14
+    env:
+      # build Opus from source and link it in, so the app needs nothing installed
+      LIBOPUS_STATIC: "1"
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust for both Mac processors
+        run: |
+          rustup update stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Tools
+        run: brew install cmake librsvg || true
+      - name: Tests
+        run: cargo test --release --workspace --lib
+      - name: Build (universal)
+        run: |
+          cargo xtask bundle-universal ouroboros --release
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release -p ouroboros-jam --target $t
+          done
+          lipo -create -output target/bundled/ouroboros-jam \
+            target/aarch64-apple-darwin/release/ouroboros-jam target/x86_64-apple-darwin/release/ouroboros-jam
+          ls -la target/bundled
+      - name: Make the app
+        run: |
+          set -e
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          out=dist/Ouroboros
+          app=$out/Ouroboros.app
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/bundled/Ouroboros "$app/Contents/MacOS/Ouroboros"
+          sed "s/@VERSION@/$ver/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          if command -v rsvg-convert >/dev/null; then
+            mkdir icon.iconset
+            for s in 16 32 128 256 512; do
+              rsvg-convert -w $s -h $s data/ouroboros.svg -o icon.iconset/icon_${s}x${s}.png
+              rsvg-convert -w $((s*2)) -h $((s*2)) data/ouroboros.svg -o icon.iconset/icon_${s}x${s}@2x.png
+            done
+            iconutil -c icns icon.iconset -o "$app/Contents/Resources/Ouroboros.icns"
+          fi
+          cp -R target/bundled/Ouroboros.clap target/bundled/Ouroboros.vst3 target/bundled/ouroboros-jam "$out/"
+          cp packaging/macos/README-macOS.txt "$out/"
+          # ad-hoc signatures: Apple Silicon won't run unsigned code at all
+          codesign --force --deep -s - "$app" "$out/Ouroboros.clap" "$out/Ouroboros.vst3" "$out/ouroboros-jam"
+          codesign --verify --deep "$app"
+          lipo -info "$app/Contents/MacOS/Ouroboros"
+          otool -L "$app/Contents/MacOS/Ouroboros" | grep -i opus && { echo "opus should be linked in"; exit 1; } || true
+          (cd dist && ditto -c -k --keepParent Ouroboros "Ouroboros-$ver-macOS.zip")
+          echo "ZIP=dist/Ouroboros-$ver-macOS.zip" >> $GITHUB_ENV
+      - name: Check the app starts
+        run: |
+          # the standalone app with no audio device: it should come up, then we stop it
+          ./dist/Ouroboros/Ouroboros.app/Contents/MacOS/Ouroboros --backend dummy &
+          pid=$!; sleep 8
+          kill -0 $pid && echo "running" && kill $pid
+          ./dist/Ouroboros/ouroboros-jam --port 22999 & jp=$!; sleep 2; kill -0 $jp && kill $jp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ouroboros-macOS
+          path: ${{ env.ZIP }}
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${GITHUB_REF_NAME}" "$ZIP" --clobber

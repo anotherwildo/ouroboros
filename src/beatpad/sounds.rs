@@ -201,10 +201,7 @@ pub fn builtin_kit(name: &str) -> Option<Vec<Instrument>> {
 
 /// The same kits folder the BeatPad app uses, so saved kits are shared.
 pub fn kits_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
-    base.join("beatpad").join("kits")
+    crate::platform::data_home().join("beatpad").join("kits")
 }
 
 const KIT_FIELDS: [&str; 9] =

@@ -27,10 +27,7 @@ pub struct MemoryMeta {
 }
 
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
-    base.join("ouroboros")
+    crate::platform::data_home().join("ouroboros")
 }
 
 pub fn dir(n: usize) -> PathBuf {

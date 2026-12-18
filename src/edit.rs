@@ -221,16 +221,7 @@ pub fn mixdown(tracks: &[MixTrack], master: f32) -> Vec<f32> {
 
 /// Where exports and performance recordings go by default: ~/Music/Ouroboros.
 pub fn default_dir() -> PathBuf {
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let music = std::process::Command::new("xdg-user-dir")
-        .arg("MUSIC")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| PathBuf::from(s.trim()))
-        .filter(|p| !p.as_os_str().is_empty() && *p != home)
-        .unwrap_or_else(|| home.join("Music"));
-    music.join("Ouroboros")
+    crate::platform::music_dir().join("Ouroboros")
 }
 
 /// A file name with the date and time, e.g. "Ouroboros 2026-12-15 22-30-05".
