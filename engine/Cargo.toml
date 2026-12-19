@@ -1,0 +1,13 @@
+[package]
+name = "ouroboros-engine"
+version = "0.2.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Ouroboros's looper, effects, MC6 Pro mapping, memories and rhythm guide, with no plugin, UI or OS-specific code. Shared by the Ouroboros app/plugin and Ouroboros Studio."
+repository = "https://github.com/anotherwildo/ouroboros"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hound = "3.5"
+beatpad-core = { git = "https://github.com/anotherwildo/beatpad", branch = "main" }

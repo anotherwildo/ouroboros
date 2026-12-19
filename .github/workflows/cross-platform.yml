@@ -1,0 +1,27 @@
+# The shared engine (ouroboros-engine) on Linux and macOS, and an iOS compile
+# check, so Ouroboros Studio and any Mac or iOS version can keep using it.
+name: Cross-platform
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  engine:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ouroboros-engine --release
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - run: cargo build -p ouroboros-engine --release --target aarch64-apple-ios
