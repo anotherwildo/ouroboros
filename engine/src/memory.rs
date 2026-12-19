@@ -207,6 +207,15 @@ mod tests {
         assert_eq!(l2.tracks[0].state, TState::Stopped);
         assert_eq!(l2.tracks[0].export(), l.tracks[0].export());
         assert_eq!(l2.tracks[0].len_beats, l.tracks[0].len_beats);
+        // the same audio, read a chunk at a time
+        let t = &l.tracks[0];
+        let mut pieces = vec![];
+        for i in 0..t.chunk_count() {
+            pieces.extend_from_slice(t.chunk(i).unwrap());
+        }
+        pieces.truncate(t.len * 2);
+        assert_eq!(pieces, t.export());
+        assert!(t.chunk(t.chunk_count()).is_none());
         let _ = std::fs::remove_dir_all(tmp);
     }
 }

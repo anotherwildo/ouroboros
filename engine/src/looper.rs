@@ -564,6 +564,22 @@ impl Track {
         out
     }
 
+    /// How many chunks of audio the loop uses.
+    pub fn chunk_count(&self) -> usize {
+        self.len.div_ceil(CHUNK).min(self.chunks.len())
+    }
+
+    /// One chunk of the loop (interleaved stereo, CHUNK frames; the last one is
+    /// only filled up to `len`). Lets a host copy a loop out a piece at a time
+    /// from the audio thread, without a long lock or allocating there.
+    pub fn chunk(&self, i: usize) -> Option<&[f32]> {
+        if i < self.chunk_count() {
+            self.chunks.get(i).map(|c| &c[..])
+        } else {
+            None
+        }
+    }
+
     /// Build chunk storage from interleaved stereo (loading memories). Runs
     /// off the audio thread; the result is moved in with `install`.
     pub fn build_chunks(data: &[f32]) -> Vec<Chunk> {
