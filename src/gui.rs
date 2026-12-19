@@ -1043,7 +1043,7 @@ fn waves(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
         if ui.button("Open folder").on_hover_text("Where recordings and exports go").clicked() {
             let d = edit::default_dir();
             let _ = std::fs::create_dir_all(&d);
-            let _ = std::process::Command::new("xdg-open").arg(d).spawn();
+            crate::platform::open(d);
         }
         ui.label(RichText::new("Drag across a loop to select part of it, then use Edit.").small().color(DIM));
     });

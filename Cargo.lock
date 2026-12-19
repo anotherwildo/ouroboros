@@ -2483,6 +2483,7 @@ dependencies = [
  "alsa 0.9.1",
  "flate2",
  "hound",
+ "midir",
  "nih_plug",
  "nih_plug_egui",
  "ouroboros-jam",

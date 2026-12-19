@@ -69,6 +69,8 @@ Use a session code so only the people you invite can join.
 - Missing packets are filled in by Opus, so a lost packet is a tiny smear
   instead of a click.
 - Up to 8 players in a session.
+- Tests: `cargo test -p ouroboros-jam`. On a quiet machine, `JAM_DELAY_LIMIT_MS=40` also
+  holds the measured delay between two players to live-playing standards.
 
 Coming next: per-player volume and mute, invite links, a `/jam` command for
 the Wildo's World Discord bot, a loop-synced mode for players too far apart to

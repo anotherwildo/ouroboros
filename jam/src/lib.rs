@@ -26,6 +26,22 @@ pub const MAX_PLAYERS: usize = 8;
 
 pub type Frame = [f32; FRAME_SAMPLES];
 
+/// Asks the system to wake this thread on time. On macOS, threads that don't
+/// say so can have their short sleeps stretched to several milliseconds (timer
+/// coalescing), which is far too coarse for 5 ms audio frames.
+pub fn timely_thread() {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+        unsafe {
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        }
+    }
+}
+
 pub fn encoder() -> opus::Encoder {
     let mut e = opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::LowDelay).expect("Opus encoder");
     let _ = e.set_bitrate(opus::Bitrate::Bits(BITRATE));

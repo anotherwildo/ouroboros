@@ -6,6 +6,7 @@ pub mod beatpad;
 pub mod edit;
 pub mod fx;
 mod gui;
+pub mod platform;
 pub use ouroboros_jam as jam;
 mod support;
 pub mod looper;
@@ -189,10 +190,7 @@ impl AppState {
     }
 
     fn app_file() -> std::path::PathBuf {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
-        base.join("ouroboros").join("app.json")
+        platform::config_home().join("ouroboros").join("app.json")
     }
 }
 
