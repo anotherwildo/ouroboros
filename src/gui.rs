@@ -877,6 +877,11 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
                 let ch = midi.settings.lock().channel;
                 *midi.mapping.lock() = mc6::Mapping::default_for(ch);
                 sh.touch();
+            }            if ui.button("Import map…").on_hover_text("Load a MIDI map file, e.g. one made by Akai Configurator").clicked() {
+                import_map(sh, &status.ports_in);
+            }
+            if ui.button("Export map…").on_hover_text("Save this MIDI map to a file").clicked() {
+                export_map(sh);
             }
         });
         let learning = *midi.learn.lock();
@@ -920,6 +925,55 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
             sh.touch();
         }
     });
+}
+
+fn import_map(sh: &Arc<Shared>, ports: &[String]) {
+    let Some(path) = rfd::FileDialog::new().add_filter("Ouroboros MIDI map", &["json"]).pick_file() else { return };
+    let file = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| mc6::MapFile::parse(&t)) {
+        Ok(f) => f,
+        Err(e) => return sh.say(format!("Couldn't import the map: {e}")),
+    };
+    sh.midi.mapping.lock().merge(&file.bindings, file.replace);
+    // tick the devices the map is for
+    let mut ticked = vec![];
+    {
+        let mut s = sh.midi.settings.lock();
+        let squash = |x: &str| x.to_lowercase().replace(' ', "");
+        for hint in file.controllers.iter().map(|h| squash(h)).filter(|h| !h.is_empty()) {
+            for p in ports.iter().filter(|p| squash(p).contains(&hint) && !p.starts_with("BeatPad:")) {
+                if !s.controllers.contains(p) {
+                    s.controllers.push(p.clone());
+                    ticked.push(p.clone());
+                }
+            }
+        }
+    }
+    sh.touch();
+    let name = if file.name.is_empty() { "map".to_string() } else { format!("“{}”", file.name) };
+    let mut msg = format!("Imported {name}: {} controls.", file.bindings.len());
+    if !ticked.is_empty() {
+        msg += &format!(" Now listening to {}.", ticked.join(", "));
+    } else if !file.controllers.is_empty() {
+        msg += " Tick the controllers under MIDI controllers once they're plugged in.";
+    }
+    sh.say(msg);
+}
+
+fn export_map(sh: &Arc<Shared>) {
+    let Some(path) = rfd::FileDialog::new().set_file_name("ouroboros-midi-map.json").add_filter("Ouroboros MIDI map", &["json"]).save_file() else { return };
+    let file = mc6::MapFile {
+        format: mc6::MAP_FORMAT.into(),
+        version: 1,
+        name: "Ouroboros MIDI map".into(),
+        made_by: format!("Ouroboros {}", env!("CARGO_PKG_VERSION")),
+        controllers: vec![],
+        replace: true,
+        bindings: sh.midi.mapping.lock().bindings.clone(),
+    };
+    match serde_json::to_string_pretty(&file).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string())) {
+        Ok(()) => sh.say(format!("Saved the MIDI map to {}", path.display())),
+        Err(e) => sh.say(format!("Couldn't save the map: {e}")),
+    }
 }
 
 fn clock_tab(ui: &mut egui::Ui, sh: &Arc<Shared>) {

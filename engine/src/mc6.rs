@@ -173,6 +173,55 @@ impl Mapping {
     }
 }
 
+/// The `format` value of a MIDI map file.
+pub const MAP_FORMAT: &str = "ouroboros-midi-map";
+
+/// A MIDI map saved as a file: Export map / Import map, and the maps
+/// Akai Configurator writes for the MIDImix and MPD218.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MapFile {
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub made_by: String,
+    /// Names (or parts of names) of the MIDI devices the map is for; Import
+    /// ticks the matching devices under MIDI controllers.
+    #[serde(default)]
+    pub controllers: Vec<String>,
+    /// Replace the whole map instead of adding to it.
+    #[serde(default)]
+    pub replace: bool,
+    pub bindings: Vec<Binding>,
+}
+
+impl MapFile {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let f: MapFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        if !f.format.is_empty() && f.format != MAP_FORMAT {
+            return Err(format!("not an Ouroboros MIDI map (format “{}”)", f.format));
+        }
+        Ok(f)
+    }
+}
+
+impl Mapping {
+    /// Add bindings from a map file. Each one replaces any binding on the same
+    /// message; everything else (such as the MC6 Pro's switches) stays,
+    /// unless `replace` is set.
+    pub fn merge(&mut self, new: &[Binding], replace: bool) {
+        if replace {
+            self.bindings.clear();
+        }
+        let same = |a: &Binding, b: &Binding| a.kind() == b.kind() && a.cc == b.cc && a.channel == b.channel;
+        self.bindings.retain(|b| !new.iter().any(|n| same(b, n)));
+        self.bindings.extend_from_slice(new);
+    }
+}
+
 impl Default for Mapping {
     fn default() -> Self {
         Self::default_for(16)
@@ -493,5 +542,24 @@ mod tests {
         // old saved maps (without the new fields) still load
         let old: Binding = serde_json::from_str(r#"{"channel":16,"cc":20,"note":false,"action":{"RecPlay":0}}"#).unwrap();
         assert_eq!(old.kind(), Kind::Cc);
+    }
+
+    #[test]
+    fn map_file_merge() {
+        let text = r#"{"format":"ouroboros-midi-map","version":1,"controllers":["MIDI Mix"],
+            "bindings":[{"channel":1,"cc":19,"note":false,"program":false,"toggle":false,"action":{"TrackLevel":0}},
+                        {"channel":16,"cc":20,"note":false,"program":false,"toggle":false,"action":"TapTempo"},
+                        {"channel":10,"cc":36,"note":true,"program":false,"toggle":true,"action":{"RecPlay":0}}]}"#;
+        let f = MapFile::parse(text).unwrap();
+        let mut m = Mapping::default();
+        let n = m.bindings.len();
+        m.merge(&f.bindings, false);
+        assert_eq!(m.bindings.len(), n + 2); // CC 20 ch 16 replaced, two added
+        assert_eq!(m.cc(16, 20, 127), Some(Action::TapTempo));
+        assert_eq!(m.lookup(Kind::Cc, 1, 19, 64), Some((Action::TrackLevel(0), 64)));
+        assert_eq!(m.note(10, 36), Some(Action::RecPlay(0)));
+        m.merge(&f.bindings, true);
+        assert_eq!(m.bindings.len(), 3);
+        assert!(MapFile::parse(r#"{"format":"other","bindings":[]}"#).is_err());
     }
 }

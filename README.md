@@ -94,6 +94,13 @@ output level and the rhythm level. With **Light their buttons** on, each
 mapped button gets a value for its state (off, rec, dub, play, stopped).
 Values above 0 light most buttons, and pad controllers pick colours by value.
 
+**Import map… / Export map…** (next to *Reset to MC6 Pro bank*) load and save
+the MIDI map as a file, so you can keep maps for different setups or share
+them. Importing adds the file's controls to your map and keeps the rest (the
+MC6 Pro's switches stay), and ticks the controllers the map is for if they're
+plugged in. [Akai Configurator](https://github.com/anotherwildo/akai-configurator)
+makes ready-to-play maps for the Akai MIDImix and MPD218 this way.
+
 ## The MC6 Pro
 
 Plug the MC6 Pro in over USB. Ouroboros finds it on its own and shows
