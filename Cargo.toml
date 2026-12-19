@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "ouroboros"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "A six-track live looper (RC-600 style) as an app and a CLAP/VST3 plugin, built for the Morningstar MC6 Pro"
