@@ -454,6 +454,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "beatpad-core"
+version = "0.2.0"
+source = "git+https://github.com/anotherwildo/beatpad?branch=main#83ac769471562f9260ef486b86f235f069822a97"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2486,9 +2496,20 @@ dependencies = [
  "midir",
  "nih_plug",
  "nih_plug_egui",
+ "ouroboros-engine",
  "ouroboros-jam",
  "parking_lot",
  "rfd",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ouroboros-engine"
+version = "0.2.0"
+dependencies = [
+ "beatpad-core",
+ "hound",
  "serde",
  "serde_json",
 ]

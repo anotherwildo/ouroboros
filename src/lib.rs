@@ -2,18 +2,11 @@
 //! CLAP/VST3 plugin and a standalone app, built to be played from a
 //! Morningstar MC6 Pro (or any MIDI footswitch).
 
-pub mod beatpad;
-pub mod edit;
-pub mod fx;
 mod gui;
-pub mod platform;
+pub use ouroboros_engine::{beatpad, edit, fx, looper, mc6, memory, platform, rhythm};
 pub use ouroboros_jam as jam;
 mod support;
-pub mod looper;
-pub mod mc6;
-pub mod memory;
 pub mod midi_io;
-pub mod rhythm;
 
 use looper::{Action, ClockSource, Config, ExtClock, Looper, MemoryRequest, Pool, TState, TrackSettings, N_TRACKS};
 use mc6::Mapping;

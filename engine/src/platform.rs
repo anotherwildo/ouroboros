@@ -1,5 +1,5 @@
-//! The few things that differ between Linux and macOS: where files live and
-//! how to open a link or folder.
+//! The few things that differ between Linux and macOS (and iOS): where files
+//! live and how to open a link or folder.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ pub fn data_home() -> PathBuf {
     if let Some(d) = std::env::var_os("XDG_DATA_HOME") {
         return PathBuf::from(d);
     }
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
         home().join("Library/Application Support")
     } else {
         home().join(".local/share")
@@ -25,7 +25,7 @@ pub fn config_home() -> PathBuf {
     if let Some(d) = std::env::var_os("XDG_CONFIG_HOME") {
         return PathBuf::from(d);
     }
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
         home().join("Library/Application Support")
     } else {
         home().join(".config")
@@ -52,6 +52,6 @@ pub fn music_dir() -> PathBuf {
 
 /// Opens a web link or a folder the way the desktop does.
 pub fn open(target: impl AsRef<OsStr>) {
-    let cmd = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let cmd = if cfg!(any(target_os = "macos", target_os = "ios")) { "open" } else { "xdg-open" };
     let _ = std::process::Command::new(cmd).arg(target).spawn();
 }

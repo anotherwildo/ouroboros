@@ -1,5 +1,5 @@
 [workspace]
-members = ["xtask", "jam"]
+members = ["xtask", "jam", "engine"]
 resolver = "2"
 
 [package]
@@ -26,6 +26,7 @@ parking_lot = "0.12"
 midir = "0.9"
 hound = "3.5"
 ouroboros-jam = { path = "jam" }
+ouroboros-engine = { path = "engine" }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
