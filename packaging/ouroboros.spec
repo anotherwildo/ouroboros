@@ -2,7 +2,7 @@
 # a source RPM made by .copr/Makefile. The build downloads the Rust crates
 # pinned in Cargo.lock, so it runs with networking on (copr-cli --enable-net on):
 # nih-plug pins two revisions of baseview, which `cargo vendor` can't bundle.
-%global fallback_version 0.3.1
+%global fallback_version 0.4.0
 %global debug_package %{nil}
 
 Name:           ouroboros
@@ -73,6 +73,10 @@ cargo test --release --locked --lib -p ouroboros -p ouroboros-jam
 %{_datadir}/icons/hicolor/scalable/apps/ouroboros.svg
 
 %changelog
+* Sun Dec 20 2026 anotherwildo - 0.4.0-1
+- Ask the Tutor (Help tab, standalone app): learn Ouroboros with a local AI tutor
+  through Ollama, answering from its manual (optional: needs Ollama running)
+
 * Sun Dec 20 2026 anotherwildo - 0.3.1-1
 - Installs Ouroboros Controllers (formerly Akai Configurator) with it; "Customise the bank in
   Ouroboros Controllers…" under MC6 Pro & MIDI opens it
