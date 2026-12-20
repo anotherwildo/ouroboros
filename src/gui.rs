@@ -64,7 +64,12 @@ struct Ui {
     controllers_msg: Option<String>,
     tempo_edit: Option<f64>,
     wildo: Option<egui::TextureHandle>,
+    tutor: crate::tutor::Tutor,
 }
+
+/// For Help › Ask the Tutor (standalone only): the manual and a map of the window.
+const TUTOR_MANUAL: &str = include_str!("../README.md");
+const TUTOR_MAP: &str = "- Top bar: transport, tempo and the main controls\n- Six loop tracks with waveforms (REC, PLAY, STOP, UNDO, volume, FX)\n- Tabs along the bottom: Rhythm guide, Input FX, MIDI controllers, Clock & sync, Jam, Help\n- Status bar at the very bottom";
 
 pub fn create(sh: Arc<Shared>, state: Arc<EguiState>) -> Option<Box<dyn Editor>> {
     create_egui_editor(
@@ -72,6 +77,7 @@ pub fn create(sh: Arc<Shared>, state: Arc<EguiState>) -> Option<Box<dyn Editor>>
         Ui::default(),
         |ctx, _| style(ctx),
         move |ctx, _setter, st| {
+            crate::tutor::window(ctx, &mut st.tutor, "Ouroboros", TUTOR_MAP, TUTOR_MANUAL, GOLD);
             ctx.request_repaint();
             {
                 let mut l = sh.looper.lock();
@@ -669,6 +675,8 @@ fn jam_tab(ui: &mut egui::Ui, sh: &Arc<Shared>) {
 fn help_tab(ui: &mut egui::Ui, st: &mut Ui) {
     ui.add_space(6.0);
     let guide = ("Setup guide, MIDI controllers and the MC6 Pro bank", "https://github.com/anotherwildo/ouroboros#readme");
+    crate::tutor::help_button(ui, &mut st.tutor, crate::STANDALONE.load(Ordering::Relaxed), GOLD);
+    ui.add_space(4.0);
     crate::support::panel(ui, &mut st.wildo, "Ouroboros", GOLD, 128.0, guide);
 }
 
