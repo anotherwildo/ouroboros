@@ -2,7 +2,7 @@
 # a source RPM made by .copr/Makefile. The build downloads the Rust crates
 # pinned in Cargo.lock, so it runs with networking on (copr-cli --enable-net on):
 # nih-plug pins two revisions of baseview, which `cargo vendor` can't bundle.
-%global fallback_version 0.2.0
+%global fallback_version 0.3.0
 %global debug_package %{nil}
 
 Name:           ouroboros
@@ -71,6 +71,10 @@ cargo test --release --locked --lib -p ouroboros -p ouroboros-jam
 %{_datadir}/icons/hicolor/scalable/apps/ouroboros.svg
 
 %changelog
+* Sat Dec 19 2026 anotherwildo - 0.3.0-1
+- MIDI map: Import map… and Export map… (maps from Akai Configurator for the MIDImix and MPD218)
+- Engine split into a shared ouroboros-engine crate; loops read one chunk at a time
+
 * Sat Dec 19 2026 anotherwildo - 0.2.0-1
 - Jam: play live with other people over the internet (ouroboros-jam server)
 - macOS version: app, CLAP and VST3 (CoreMIDI, Mac folders)
