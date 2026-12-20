@@ -3,6 +3,7 @@
 //! Morningstar MC6 Pro (or any MIDI footswitch).
 
 mod gui;
+mod tutor;
 pub use ouroboros_engine::{beatpad, edit, fx, looper, mc6, memory, platform, rhythm};
 pub use ouroboros_jam as jam;
 mod support;
