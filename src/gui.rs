@@ -61,6 +61,7 @@ struct Ui {
     in_peak: f32,
     out_peak: f32,
     confirm_program: bool,
+    controllers_msg: Option<String>,
     tempo_edit: Option<f64>,
     wildo: Option<egui::TextureHandle>,
 }
@@ -854,6 +855,18 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
         if let Some(p) = &status.program {
             ui.label(p);
         }
+        #[cfg(target_os = "linux")]
+        {
+            if ui.button("Customise the bank in Ouroboros Controllers…")
+                .on_hover_text("Name every switch, pick its colours and messages, or set the MC6 Pro up for Bitwig. Close Ouroboros before writing to the pedal from there.")
+                .clicked()
+            {
+                st.controllers_msg = open_controllers().err();
+            }
+            if let Some(m) = &st.controllers_msg {
+                ui.colored_label(DUB, m);
+            }
+        }
         ui.add_space(4.0);
         ui.label(RichText::new("The bank (switch between pages with E+F / D+E):").small().color(DIM));
         let layout = mc6::bank_layout();
@@ -877,7 +890,8 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
                 let ch = midi.settings.lock().channel;
                 *midi.mapping.lock() = mc6::Mapping::default_for(ch);
                 sh.touch();
-            }            if ui.button("Import map…").on_hover_text("Load a MIDI map file, e.g. one made by Akai Configurator").clicked() {
+            }
+            if ui.button("Import map…").on_hover_text("Load a MIDI map file, e.g. one made by Ouroboros Controllers").clicked() {
                 import_map(sh, &status.ports_in);
             }
             if ui.button("Export map…").on_hover_text("Save this MIDI map to a file").clicked() {
@@ -1351,4 +1365,20 @@ fn status_bar(ui: &mut egui::Ui, sh: &Arc<Shared>) {
         _ => "Click a track's circle to record · MC6 Pro: press = rec/dub/play, hold = undo · page 2: stop (hold = clear)".into(),
     };
     ui.label(RichText::new(text).small().color(DIM));
+}
+
+/// Start Ouroboros Controllers (installed with Ouroboros on Linux), which edits
+/// the MC6 Pro bank and the Akai controllers' presets.
+#[cfg(target_os = "linux")]
+fn open_controllers() -> Result<(), String> {
+    for cmd in ["ouroboros-controllers", "akai-configurator"] {
+        match std::process::Command::new(cmd).spawn() {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Couldn't start Ouroboros Controllers: {e}")),
+        }
+    }
+    Err("Ouroboros Controllers isn't installed. Install the ouroboros-controllers package \
+         (it comes with Ouroboros) or get it from github.com/anotherwildo/akai-configurator."
+        .into())
 }

@@ -98,10 +98,17 @@ Values above 0 light most buttons, and pad controllers pick colours by value.
 the MIDI map as a file, so you can keep maps for different setups or share
 them. Importing adds the file's controls to your map and keeps the rest (the
 MC6 Pro's switches stay), and ticks the controllers the map is for if they're
-plugged in. [Akai Configurator](https://github.com/anotherwildo/akai-configurator)
-makes ready-to-play maps for the Akai MIDImix and MPD218 this way.
+plugged in. [Ouroboros Controllers](https://github.com/anotherwildo/akai-configurator)
+(formerly Akai Configurator) makes ready-to-play maps for the Akai MIDImix and
+MPD218 this way. It comes with Ouroboros on Linux: the Fedora, Debian/Ubuntu and
+Arch packages install it too.
 
 ## The MC6 Pro
+
+To name every switch, give it your own colours and messages, or set the pedal
+up for Bitwig as well, click **Customise the bank in Ouroboros Controllers…**
+under *MC6 Pro & MIDI* (Linux). Its MC6 Pro tab writes the same looper bank,
+with a name and colours for every switch, and can save banks as files.
 
 Plug the MC6 Pro in over USB. Ouroboros finds it on its own and shows
 *Connected* under **MC6 Pro & MIDI**.

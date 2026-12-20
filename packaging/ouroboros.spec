@@ -2,7 +2,7 @@
 # a source RPM made by .copr/Makefile. The build downloads the Rust crates
 # pinned in Cargo.lock, so it runs with networking on (copr-cli --enable-net on):
 # nih-plug pins two revisions of baseview, which `cargo vendor` can't bundle.
-%global fallback_version 0.3.0
+%global fallback_version 0.3.1
 %global debug_package %{nil}
 
 Name:           ouroboros
@@ -28,6 +28,8 @@ BuildRequires:  pkgconfig(gl)
 BuildRequires:  pkgconfig(wayland-client)
 BuildRequires:  desktop-file-utils
 Requires:       pipewire-jack-audio-connection-kit
+# Edits the MC6 Pro bank and the Akai controllers' presets (Linux, Python)
+Requires:       ouroboros-controllers
 
 %description
 Ouroboros is a six-track live looper in the style of the BOSS RC-600, as a
@@ -71,6 +73,11 @@ cargo test --release --locked --lib -p ouroboros -p ouroboros-jam
 %{_datadir}/icons/hicolor/scalable/apps/ouroboros.svg
 
 %changelog
+* Sun Dec 20 2026 anotherwildo - 0.3.1-1
+- Installs Ouroboros Controllers (formerly Akai Configurator) with it; "Customise the bank in
+  Ouroboros Controllers…" under MC6 Pro & MIDI opens it
+- MC6 Pro: white switch screens use white's dim colour, not grey's
+
 * Sat Dec 19 2026 anotherwildo - 0.3.0-1
 - MIDI map: Import map… and Export map… (maps from Akai Configurator for the MIDImix and MPD218)
 - Engine split into a shared ouroboros-engine crate; loops read one chunk at a time

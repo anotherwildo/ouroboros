@@ -400,7 +400,7 @@ fn background(led: u8) -> u8 {
         color::BLUE => 64,
         color::PURPLE => 65,
         color::LIGHT_BLUE => 72,
-        color::WHITE => 68,
+        color::WHITE => 69, // 68 is grey's dim value
         _ => color::BLACK,
     }
 }
