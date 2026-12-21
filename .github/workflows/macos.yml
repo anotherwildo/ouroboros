@@ -3,6 +3,8 @@ name: macOS build
 # Builds Ouroboros for macOS (Apple Silicon and Intel in one), runs the tests,
 # and packages the app, the CLAP and VST3 plugins and the jam server in a zip.
 # Runs on pull requests and by hand; push a v* tag to also attach the zip to that release.
+# If the tag is pushed before its release is published, the zip is attached when
+# the release is published instead (the release event builds it again).
 # Pushes to the macos branch publish it as the "mac-beta" pre-release, at a link
 # that stays the same:
 #   https://github.com/anotherwildo/ouroboros/releases/download/mac-beta/Ouroboros-macOS-beta.zip
@@ -13,6 +15,9 @@ on:
     tags: ["v*"]
     # each push to the macos branch also refreshes the public Mac beta download
     branches: [macos]
+  # a release published after its tag was pushed still gets its Mac zip
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -90,7 +95,14 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${GITHUB_REF_NAME}" "$ZIP" --clobber
+        run: |
+          # the tag can be pushed before its release is published; then the
+          # release's own "published" run attaches the zip, so don't fail here
+          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "::notice::No published release for ${GITHUB_REF_NAME} yet. The zip will be attached when the release is published."
+            exit 0
+          fi
+          gh release upload "${GITHUB_REF_NAME}" "$ZIP" --clobber
       - name: Publish the Mac beta
         if: github.event_name == 'push' && github.ref == 'refs/heads/macos'
         env:
