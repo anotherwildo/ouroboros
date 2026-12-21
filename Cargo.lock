@@ -456,7 +456,7 @@ dependencies = [
 [[package]]
 name = "beatpad-core"
 version = "0.2.0"
-source = "git+https://github.com/anotherwildo/beatpad?branch=main#83ac769471562f9260ef486b86f235f069822a97"
+source = "git+https://github.com/anotherwildo/beatpad?branch=main#1365a8e5ae038c9088828596b473b8ac7006876d"
 dependencies = [
  "flate2",
  "serde",
