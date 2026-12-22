@@ -23,6 +23,11 @@ struct Seat {
     rtt_ms: u16,
     seq_out: u32,
     now: Frame,
+    /// wants each other player on their own as well as the mix
+    separate: bool,
+    /// encodes this player's own frame for the players who want it separately
+    solo: opus::Encoder,
+    solo_seq: u32,
 }
 
 pub struct Server {
@@ -75,6 +80,9 @@ impl Server {
                             rtt_ms: 0,
                             seq_out: 0,
                             now: [0.0; FRAME_SAMPLES],
+                            separate: false,
+                            solo: encoder(),
+                            solo_seq: 0,
                         });
                         id
                     }
@@ -94,6 +102,9 @@ impl Server {
             (Packet::Pong { t_us }, Some(i)) => {
                 let now = self.epoch.elapsed().as_micros() as u64;
                 self.seats[i].rtt_ms = (now.saturating_sub(t_us) / 1000).min(9999) as u16;
+            }
+            (Packet::Separate { on }, Some(i)) => {
+                self.seats[i].separate = on;
             }
             (Packet::Bye, Some(i)) => {
                 let s = self.seats.remove(i);
@@ -139,6 +150,21 @@ impl Server {
             let addr = s.addr;
             let p = Packet::Audio { seq, data: packet[..n].to_vec() };
             self.send(&p, addr);
+        }
+        // each player on their own, for the players who asked (encoded once each)
+        if self.seats.iter().any(|s| s.separate) {
+            let wants: Vec<(SocketAddr, u8)> = self.seats.iter().filter(|s| s.separate).map(|s| (s.addr, s.id)).collect();
+            for j in 0..self.seats.len() {
+                let s = &mut self.seats[j];
+                let Ok(n) = s.solo.encode_float(&s.now, &mut packet) else { continue };
+                let p = Packet::PlayerAudio { from: s.id, seq: s.solo_seq, data: packet[..n].to_vec() };
+                s.solo_seq = s.solo_seq.wrapping_add(1);
+                for &(addr, id) in &wants {
+                    if id != p_from(&p) {
+                        self.send(&p, addr);
+                    }
+                }
+            }
         }
     }
 
@@ -222,4 +248,11 @@ pub fn spawn(port: u16, code: &str, log: Box<dyn FnMut(String) + Send>) -> std::
     let st = stop.clone();
     std::thread::Builder::new().name("ouroboros-jam-server".into()).spawn(move || server.run(st))?;
     Ok(Hosted { stop, port })
+}
+
+fn p_from(p: &Packet) -> u8 {
+    match p {
+        Packet::PlayerAudio { from, .. } => *from,
+        _ => 0,
+    }
 }
