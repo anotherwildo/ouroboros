@@ -2,7 +2,7 @@ name: macOS build
 
 # Builds Ouroboros for macOS (Apple Silicon and Intel in one), runs the tests,
 # and packages the app, the CLAP and VST3 plugins and the jam server in a zip.
-# Runs on pull requests and by hand; push a v* tag to also attach the zip to that release.
+# Runs by hand (Actions tab, Run workflow); push a v* tag to also attach the zip to that release.
 # If the tag is pushed before its release is published, the zip is attached when
 # the release is published instead (the release event builds it again).
 # Pushes to the macos branch publish it as the "mac-beta" pre-release, at a link
@@ -10,7 +10,6 @@ name: macOS build
 #   https://github.com/anotherwildo/ouroboros/releases/download/mac-beta/Ouroboros-macOS-beta.zip
 on:
   workflow_dispatch:
-  pull_request:
   push:
     tags: ["v*"]
     # each push to the macos branch also refreshes the public Mac beta download
