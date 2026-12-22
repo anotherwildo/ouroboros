@@ -27,6 +27,8 @@ pub struct Status {
     /// the longest the network thread has recently gone without running, ms
     pub wake_ms: f32,
     pub error: Option<String>,
+    /// With separate streams: which player id each partner slot holds (0 = empty).
+    pub partner_slots: [u8; MAX_PLAYERS],
 }
 
 impl Status {
@@ -50,6 +52,8 @@ pub struct AudioStats {
 pub struct AudioEnds {
     to_net: Producer<f32>,
     from_net: Consumer<f32>,
+    /// each partner on their own (with separate streams), by slot
+    partners: Vec<Consumer<f32>>,
     pub stats: Arc<AudioStats>,
 }
 
@@ -82,6 +86,27 @@ impl AudioEnds {
     }
 }
 
+impl AudioEnds {
+    /// Partner `slot`'s sound for this block (silence when the slot is empty or
+    /// the network is behind). Only with [`join_separate`].
+    pub fn partner(&mut self, slot: usize, l: &mut [f32], r: &mut [f32]) {
+        let Some(c) = self.partners.get_mut(slot) else {
+            l.fill(0.0);
+            r.fill(0.0);
+            return;
+        };
+        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+            if c.slots() >= 2 {
+                *a = c.pop().unwrap_or(0.0);
+                *b = c.pop().unwrap_or(0.0);
+            } else {
+                *a = 0.0;
+                *b = 0.0;
+            }
+        }
+    }
+}
+
 /// The GUI's end: drop it (or call [`Client::leave`]) to leave the session.
 pub struct Client {
     stop: Arc<AtomicBool>,
@@ -104,13 +129,31 @@ impl Drop for Client {
 /// Starts joining `server` ("host" or "host:port"). Returns at once; watch
 /// `status` for how it goes.
 pub fn join(server: &str, code: &str, name: &str) -> (Client, AudioEnds) {
+    join_with(server, code, name, false)
+}
+
+/// Like [`join`], and also asks for each other player on their own
+/// ([`AudioEnds::partner`], with [`Status::partner_slots`] saying who's where).
+pub fn join_separate(server: &str, code: &str, name: &str) -> (Client, AudioEnds) {
+    join_with(server, code, name, true)
+}
+
+fn join_with(server: &str, code: &str, name: &str, separate: bool) -> (Client, AudioEnds) {
     // a second of audio each way is far more than ever needed
     let (to_net, from_audio) = RingBuffer::<f32>::new(RATE as usize * CHANNELS);
     let (to_audio, from_net) = RingBuffer::<f32>::new(RATE as usize * CHANNELS);
     let stats = Arc::new(AudioStats::default());
     let status = Arc::new(Mutex::new(Status { connecting: true, ..Default::default() }));
     let stop = Arc::new(AtomicBool::new(false));
+    let (mut to_partners, mut partners) = (vec![], vec![]);
+    for _ in 0..if separate { MAX_PLAYERS } else { 0 } {
+        let (p, c) = RingBuffer::<f32>::new(RATE as usize * CHANNELS / 2);
+        to_partners.push(p);
+        partners.push(c);
+    }
     let net = Net {
+        separate,
+        to_partners,
         server: server.trim().to_string(),
         code: code.trim().to_string(),
         name: name.trim().to_string(),
@@ -121,10 +164,12 @@ pub fn join(server: &str, code: &str, name: &str) -> (Client, AudioEnds) {
         stop: stop.clone(),
     };
     let _ = std::thread::Builder::new().name("ouroboros-jam".into()).spawn(move || net.run());
-    (Client { stop, status, stats: stats.clone() }, AudioEnds { to_net, from_net, stats })
+    (Client { stop, status, stats: stats.clone() }, AudioEnds { to_net, from_net, partners, stats })
 }
 
 struct Net {
+    separate: bool,
+    to_partners: Vec<Producer<f32>>,
     server: String,
     code: String,
     name: String,
@@ -207,6 +252,12 @@ impl Net {
             s.error = None;
         }
 
+        if self.separate {
+            send(&Packet::Separate { on: true }, &mut buf);
+        }
+        // each partner: (player id, jitter buffer, decoder), by slot
+        let mut partner: Vec<Option<(u8, Jitter, opus::Decoder)>> = (0..self.to_partners.len()).map(|_| None).collect();
+
         // forget what was played while connecting, so we start without a backlog
         while self.from_audio.pop().is_ok() {}
         let starved_at_start = self.stats.starved.load(Ordering::Relaxed);
@@ -256,13 +307,32 @@ impl Net {
                 last_heard = Instant::now();
                 match Packet::decode(&rx[..n]) {
                     Some(Packet::Audio { seq, data }) => jitter.push(seq, data),
+                    Some(Packet::PlayerAudio { from, seq, data }) => {
+                        let at = match partner.iter().position(|p| p.as_ref().map(|p| p.0) == Some(from)) {
+                            Some(i) => Some(i),
+                            None => partner.iter().position(|p| p.is_none()).inspect(|&i| {
+                                partner[i] = Some((from, Jitter::default(), decoder()));
+                            }),
+                        };
+                        if let Some(i) = at {
+                            partner[i].as_mut().unwrap().1.push(seq, data);
+                        }
+                    }
                     Some(Packet::Ping { t_us }) => send(&Packet::Pong { t_us }, &mut buf),
                     Some(Packet::Pong { t_us }) => {
                         let now = epoch.elapsed().as_micros() as u64;
                         let ms = now.saturating_sub(t_us) as f32 / 1000.0;
                         rtt = if rtt == 0.0 { ms } else { rtt * 0.8 + ms * 0.2 };
                     }
-                    Some(Packet::Roster { players }) => self.status.lock().players = players,
+                    Some(Packet::Roster { players }) => {
+                        // a partner who left frees their slot
+                        for p in partner.iter_mut() {
+                            if p.as_ref().is_some_and(|q| !players.iter().any(|x| x.id == q.0)) {
+                                *p = None;
+                            }
+                        }
+                        self.status.lock().players = players;
+                    }
                     Some(Packet::Refused { reason }) => {
                         return self.fail(reason);
                     }
@@ -311,8 +381,30 @@ impl Net {
                 }
             }
 
+            // each partner on their own: the same depth as the mix
+            for (i, p) in partner.iter_mut().enumerate() {
+                let Some((_, pj, pd)) = p.as_mut() else { continue };
+                let tx = &mut self.to_partners[i];
+                let have = tx.buffer().capacity() - tx.slots();
+                if have < want {
+                    let mut f = [0.0f32; FRAME_SAMPLES];
+                    for _ in 0..(want - have).div_ceil(FRAME_SAMPLES) {
+                        if pj.pull(pd, &mut f) == Pulled::Empty || tx.slots() < FRAME_SAMPLES {
+                            break;
+                        }
+                        for v in f {
+                            let _ = tx.push(v);
+                        }
+                    }
+                }
+            }
+
             if Instant::now() >= next_ping {
                 next_ping = Instant::now() + Duration::from_millis(500);
+                if self.separate {
+                    // again now and then, in case the server restarted
+                    send(&Packet::Separate { on: true }, &mut buf);
+                }
                 send(&Packet::Ping { t_us: epoch.elapsed().as_micros() as u64 }, &mut buf);
                 let rate = self.stats.rate.load(Ordering::Relaxed);
                 let mut s = self.status.lock();
@@ -321,6 +413,9 @@ impl Net {
                 s.lost = jitter.lost;
                 s.underruns = jitter.underruns + self.stats.starved.load(Ordering::Relaxed);
                 s.wake_ms = slow_pass * 1000.0;
+                for (k, p) in partner.iter().enumerate() {
+                    s.partner_slots[k] = p.as_ref().map(|p| p.0).unwrap_or(0);
+                }
                 s.error = if rate != 0 && rate != RATE {
                     Some(format!("Jam needs the audio at 48 kHz (it's at {} Hz now)", rate))
                 } else if last_heard.elapsed() > Duration::from_secs(3) {
@@ -410,6 +505,62 @@ mod tests {
         assert!(power(&heard_b, 440.0) > 0.002, "B heard almost nothing");
         drop(b);
         drop(a);
+    }
+
+    /// The studio (S) asks for separate streams: it hears A and B each on their
+    /// own partner slot, while A and B still get the ordinary mix.
+    #[test]
+    fn separate_streams_keep_partners_apart() {
+        let host = server::spawn(0, "", Box::new(|_| {})).unwrap();
+        let addr = format!("127.0.0.1:{}", host.port);
+        let (a, mut ea) = join(&addr, "", "A");
+        let (b, mut eb) = join(&addr, "", "B");
+        let (st, mut es) = join_separate(&addr, "", "Studio");
+        timely_thread();
+        let block = 256;
+        let mut heard: [Vec<f32>; 2] = [vec![], vec![]];
+        let mut b_heard = vec![];
+        let start = Instant::now();
+        let mut n = 0usize;
+        for k in 0..(RATE as usize * 3 / block) {
+            let tone = |f: f32| -> Vec<f32> { (0..block).map(|i| ((n + i) as f32 / RATE as f32 * f * std::f32::consts::TAU).sin() * 0.4).collect() };
+            let (mut la, mut lb) = (tone(440.0), tone(1000.0));
+            let (mut ra, mut rb) = (la.clone(), lb.clone());
+            let cb = lb.clone();
+            n += block;
+            ea.process(&mut la, &mut ra, RATE as f32, 1.0, 1.0);
+            eb.process(&mut lb, &mut rb, RATE as f32, 1.0, 1.0);
+            let (mut ls, mut rs) = (vec![0.0f32; block], vec![0.0f32; block]);
+            es.process(&mut ls, &mut rs, RATE as f32, 1.0, 0.0);
+            let late = k > RATE as usize * 2 / block;
+            for slot in 0..2 {
+                let (mut l, mut r) = (vec![0.0f32; block], vec![0.0f32; block]);
+                es.partner(slot, &mut l, &mut r);
+                if late {
+                    heard[slot].extend(l);
+                }
+            }
+            if late {
+                b_heard.extend(lb.iter().zip(&cb).map(|(x, y)| x - y));
+            }
+            let due = start + Duration::from_micros(((k + 1) * block) as u64 * 1_000_000 / RATE as u64);
+            if let Some(w) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(w);
+            }
+        }
+        let s = st.status.lock().clone();
+        let ids = (a.status.lock().my_id, b.status.lock().my_id);
+        println!("studio: {s:?}");
+        // which slot holds whom
+        let slot_of = |id: u8| s.partner_slots.iter().position(|x| *x == id).expect("partner has no slot");
+        let (sa, sb) = (slot_of(ids.0), slot_of(ids.1));
+        let p = |v: &[f32], f: f32| power(v, f);
+        println!("slot A: 440 {:.4} / 1k {:.6}; slot B: 1k {:.4} / 440 {:.6}", p(&heard[sa], 440.0), p(&heard[sa], 1000.0), p(&heard[sb], 1000.0), p(&heard[sb], 440.0));
+        assert!(p(&heard[sa], 440.0) > 0.002 && p(&heard[sa], 440.0) > 50.0 * p(&heard[sa], 1000.0), "A's slot should hold only A");
+        assert!(p(&heard[sb], 1000.0) > 0.002 && p(&heard[sb], 1000.0) > 50.0 * p(&heard[sb], 440.0), "B's slot should hold only B");
+        // B still hears A in the ordinary mix
+        assert!(p(&b_heard, 440.0) > 0.002);
+        drop((a, b, st));
     }
 
     /// A click from A reaches B quickly over this machine's own network.

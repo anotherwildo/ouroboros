@@ -33,6 +33,11 @@ pub enum Packet {
     Roster { players: Vec<Player> },
     /// player → server: leaving
     Bye,
+    /// player → server: also send me each other player on their own
+    /// (Ouroboros Studio uses each partner as a separate input)
+    Separate { on: bool },
+    /// server → player (after `Separate`): one Opus frame of one player
+    PlayerAudio { from: u8, seq: u32, data: Vec<u8> },
 }
 
 fn put_text(out: &mut Vec<u8>, s: &str) {
@@ -90,6 +95,16 @@ impl Packet {
                 }
             }
             Packet::Bye => out.push(8),
+            Packet::Separate { on } => {
+                out.push(9);
+                out.push(*on as u8);
+            }
+            Packet::PlayerAudio { from, seq, data } => {
+                out.push(10);
+                out.push(*from);
+                out.extend_from_slice(&seq.to_le_bytes());
+                out.extend_from_slice(data);
+            }
         }
     }
 
@@ -129,6 +144,12 @@ impl Packet {
                 Packet::Roster { players }
             }
             8 => Packet::Bye,
+            9 => Packet::Separate { on: *body.first()? != 0 },
+            10 => {
+                let from = *body.first()?;
+                let seq = u32::from_le_bytes(body.get(1..5)?.try_into().ok()?);
+                Packet::PlayerAudio { from, seq, data: body[5..].to_vec() }
+            }
             _ => return None,
         })
     }
