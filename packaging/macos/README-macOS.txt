@@ -13,8 +13,7 @@ Install
        Ouroboros.clap  ->  ~/Library/Audio/Plug-Ins/CLAP/
        Ouroboros.vst3  ->  ~/Library/Audio/Plug-Ins/VST3/
      (In Finder: Go > Go to Folder…, type the folder, and create it if it isn't there.)
-  3. The first time, right-click Ouroboros.app and choose Open, then Open again.
-     Ouroboros isn't signed with an Apple developer account, so macOS asks once.
+  3. @FIRST_OPEN@
      If macOS says the app "is damaged", run this in Terminal and try again:
        xattr -dr com.apple.quarantine /Applications/Ouroboros.app ~/Library/Audio/Plug-Ins/CLAP/Ouroboros.clap ~/Library/Audio/Plug-Ins/VST3/Ouroboros.vst3
   4. Allow microphone access when asked, so Ouroboros can hear your input.
