@@ -1,32 +1,44 @@
-//! The few things that differ between Linux and macOS (and iOS): where files
-//! live and how to open a link or folder.
+//! The few things that differ between Linux, macOS (and iOS) and Windows: where
+//! files live and how to open a link or folder.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
 pub fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    PathBuf::from(std::env::var_os(var).unwrap_or_default())
 }
 
-/// Where app data lives: ~/.local/share on Linux, ~/Library/Application Support on macOS.
+/// Windows's folder for programs' files, %APPDATA%.
+fn app_data() -> PathBuf {
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData/Roaming"))
+}
+
+/// Where app data lives: ~/.local/share on Linux, ~/Library/Application Support on macOS,
+/// %APPDATA% on Windows.
 pub fn data_home() -> PathBuf {
     if let Some(d) = std::env::var_os("XDG_DATA_HOME") {
         return PathBuf::from(d);
     }
     if cfg!(any(target_os = "macos", target_os = "ios")) {
         home().join("Library/Application Support")
+    } else if cfg!(windows) {
+        app_data()
     } else {
         home().join(".local/share")
     }
 }
 
-/// Where settings live: ~/.config on Linux, ~/Library/Application Support on macOS.
+/// Where settings live: ~/.config on Linux, ~/Library/Application Support on macOS,
+/// %APPDATA% on Windows.
 pub fn config_home() -> PathBuf {
     if let Some(d) = std::env::var_os("XDG_CONFIG_HOME") {
         return PathBuf::from(d);
     }
     if cfg!(any(target_os = "macos", target_os = "ios")) {
         home().join("Library/Application Support")
+    } else if cfg!(windows) {
+        app_data()
     } else {
         home().join(".config")
     }
@@ -52,6 +64,23 @@ pub fn music_dir() -> PathBuf {
 
 /// Opens a web link or a folder the way the desktop does.
 pub fn open(target: impl AsRef<OsStr>) {
-    let cmd = if cfg!(any(target_os = "macos", target_os = "ios")) { "open" } else { "xdg-open" };
+    let cmd = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
     let _ = std::process::Command::new(cmd).arg(target).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn folders_exist_on_this_system() {
+        assert!(super::home().is_dir());
+        if cfg!(windows) {
+            assert!(super::app_data().is_dir());
+        }
+    }
 }

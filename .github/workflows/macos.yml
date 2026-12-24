@@ -45,7 +45,8 @@ jobs:
           cargo test --release -p ouroboros-jam --lib -- --test-threads=1 --nocapture
       - name: Build (universal)
         run: |
-          cargo xtask bundle-universal ouroboros --release
+          eval "$(packaging/native-audio.sh)"     # so the app hears the default input
+          cargo xtask bundle-universal ouroboros --release --config "$NATIVE_AUDIO_CONFIG"
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
             cargo build --release -p ouroboros-jam --target $t
           done

@@ -777,7 +777,7 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
         ui.label(RichText::new("MIDI controllers").strong());
         ui.label(RichText::new("Tick each device to play the looper from. Then use Learn on the right.").small().color(DIM));
         let mc6_name = status.controller.clone().unwrap_or_default();
-        for p in status.ports_in.iter().filter(|p| !p.starts_with("BeatPad:") && !p.ends_with("clock out")) {
+        for p in status.ports_in.iter().filter(|p| !p.starts_with("BeatPad") && !p.ends_with("clock out")) {
             let mut on = s.controllers.contains(p);
             let is_mc6 = !mc6_name.is_empty() && p.starts_with(&mc6_name);
             ui.horizontal(|ui| {
@@ -813,7 +813,10 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
         ui.label(RichText::new("Morningstar MC6 Pro").strong());
         match &status.controller {
             Some(n) => ui.colored_label(PLAY, format!("Connected: {n}")),
-            None => ui.colored_label(DIM, "No MC6 Pro found (plug it in over USB)"),
+            None => match &status.controller_busy {
+                Some(n) => ui.colored_label(DUB, format!("{n} is in use by another program. Close that program, or the other copy of Ouroboros.")),
+                None => ui.colored_label(DIM, "No MC6 Pro found (plug it in over USB)"),
+            },
         };
         ui.horizontal(|ui| {
             ui.label("Device name contains");
@@ -863,7 +866,6 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
         if let Some(p) = &status.program {
             ui.label(p);
         }
-        #[cfg(target_os = "linux")]
         {
             if ui.button("Customise the bank in Ouroboros Controllers…")
                 .on_hover_text("Name every switch, pick its colours and messages, or set the MC6 Pro up for Bitwig. Close Ouroboros before writing to the pedal from there.")
@@ -962,7 +964,7 @@ fn import_map(sh: &Arc<Shared>, ports: &[String]) {
         let mut s = sh.midi.settings.lock();
         let squash = |x: &str| x.to_lowercase().replace(' ', "");
         for hint in file.controllers.iter().map(|h| squash(h)).filter(|h| !h.is_empty()) {
-            for p in ports.iter().filter(|p| squash(p).contains(&hint) && !p.starts_with("BeatPad:")) {
+            for p in ports.iter().filter(|p| squash(p).contains(&hint) && !p.starts_with("BeatPad")) {
                 if !s.controllers.contains(p) {
                     s.controllers.push(p.clone());
                     ticked.push(p.clone());
@@ -1054,8 +1056,8 @@ fn clock_tab(ui: &mut egui::Ui, sh: &Arc<Shared>) {
         }
         ui.add_space(4.0);
         ui.label(RichText::new("BeatPad").strong());
-        let bp_out = status.ports_in.iter().find(|p| p.starts_with("BeatPad:") && p.ends_with("clock out")).cloned();
-        let bp_in = status.ports_out.iter().find(|p| p.starts_with("BeatPad:") && p.ends_with("clock in")).cloned();
+        let bp_out = status.ports_in.iter().find(|p| p.starts_with("BeatPad") && p.ends_with("clock out")).cloned();
+        let bp_in = status.ports_out.iter().find(|p| p.starts_with("BeatPad") && p.ends_with("clock in")).cloned();
         ui.horizontal(|ui| {
             if ui.add_enabled(bp_out.is_some(), egui::Button::new("Follow BeatPad"))
                 .on_hover_text("Loops follow BeatPad's tempo and play/stop")
@@ -1377,16 +1379,33 @@ fn status_bar(ui: &mut egui::Ui, sh: &Arc<Shared>) {
 
 /// Start Ouroboros Controllers (installed with Ouroboros on Linux), which edits
 /// the MC6 Pro bank and the Akai controllers' presets.
-#[cfg(target_os = "linux")]
 fn open_controllers() -> Result<(), String> {
-    for cmd in ["ouroboros-controllers", "akai-configurator"] {
-        match std::process::Command::new(cmd).spawn() {
-            Ok(_) => return Ok(()),
+    use std::process::Command;
+    let tries: Vec<Command> = if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.args(["-b", "net.williammaitland.ouroboros-controllers"]);
+        vec![c]
+    } else if cfg!(windows) {
+        let programs = std::env::var_os("ProgramFiles").map(std::path::PathBuf::from).unwrap_or_default();
+        vec![Command::new(programs.join("Ouroboros Controllers").join("Ouroboros Controllers.exe"))]
+    } else {
+        vec![Command::new("ouroboros-controllers"), Command::new("akai-configurator")]
+    };
+    for mut c in tries {
+        // on a Mac, `open` starts either way, and says whether it found the app
+        let started = if cfg!(target_os = "macos") { c.status().map(|s| s.success()) } else { c.spawn().map(|_| true) };
+        match started {
+            Ok(true) => return Ok(()),
+            Ok(false) => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("Couldn't start Ouroboros Controllers: {e}")),
         }
     }
-    Err("Ouroboros Controllers isn't installed. Install the ouroboros-controllers package \
+    Err(if cfg!(target_os = "linux") {
+        "Ouroboros Controllers isn't installed. Install the ouroboros-controllers package \
          (it comes with Ouroboros) or get it from github.com/anotherwildo/akai-configurator."
-        .into())
+    } else {
+        "Ouroboros Controllers isn't installed. Get it from github.com/anotherwildo/akai-configurator."
+    }
+    .into())
 }

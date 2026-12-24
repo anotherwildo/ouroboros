@@ -255,8 +255,20 @@ mod libc_time {
         pub tm_gmtoff: i64,
         pub tm_zone: usize,
     }
+    #[cfg(not(windows))]
     extern "C" {
         pub fn localtime_r(t: *const time_t, out: *mut tm) -> *mut tm;
+    }
+    // Windows has the same thing under another name, with the arguments swapped
+    // (its struct is this one without the last two fields)
+    #[cfg(windows)]
+    extern "C" {
+        fn _localtime64_s(out: *mut tm, t: *const time_t) -> i32;
+    }
+    #[cfg(windows)]
+    pub unsafe fn localtime_r(t: *const time_t, out: *mut tm) -> *mut tm {
+        _localtime64_s(out, t);
+        out
     }
 }
 

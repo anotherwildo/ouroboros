@@ -1,4 +1,4 @@
-//! Direct MIDI (the ALSA sequencer on Linux, CoreMIDI on macOS; works the
+//! Direct MIDI (the ALSA sequencer on Linux, CoreMIDI on macOS, Windows's own MIDI; works the
 //! same in the app and in the plugin): footswitch input, LED feedback and bank programming for the
 //! MC6 Pro, MIDI clock in (follow BeatPad or anything else) and clock out.
 //!
@@ -64,6 +64,8 @@ pub struct MidiStatus {
     pub ok: bool,
     pub error: Option<String>,
     pub controller: Option<String>,
+    /// The controller is there but couldn't be opened.
+    pub controller_busy: Option<String>,
     /// Other controllers connected right now.
     pub others: Vec<String>,
     pub ports_in: Vec<String>,
