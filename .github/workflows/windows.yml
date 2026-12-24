@@ -7,7 +7,6 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
-    branches: [windows]   # only while this is being tested; a new workflow can't be run by hand yet
   # a release published after its tag was pushed still gets its installer
   release:
     types: [published]
