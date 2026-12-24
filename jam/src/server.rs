@@ -214,7 +214,13 @@ impl Server {
                 next_house = now + Duration::from_secs(1);
             }
             let mut got = false;
-            while let Ok((n, from)) = self.sock.recv_from(&mut rx) {
+            loop {
+                let (n, from) = match self.sock.recv_from(&mut rx) {
+                    Ok(r) => r,
+                    // Windows reports a player who vanished here; the others' packets are still waiting
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                    Err(_) => break,
+                };
                 got = true;
                 if let Some(p) = Packet::decode(&rx[..n]) {
                     self.handle(p, from);
