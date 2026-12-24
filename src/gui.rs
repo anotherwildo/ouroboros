@@ -908,6 +908,15 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
                 export_map(sh);
             }
         });
+        ui.horizontal(|ui| {
+            if ui.button("Find a map…").on_hover_text("Opens the controller map library on williammaitland.net. Download a map there, then import it.").clicked() {
+                let s = midi.settings.lock();
+                crate::platform::open(library_url(&s.controllers));
+            }
+            if ui.button("Share your map…").on_hover_text("Export your map first, then upload it on the page this opens").clicked() {
+                crate::platform::open(format!("{MAP_LIBRARY}#share"));
+            }
+        });
         let learning = *midi.learn.lock();
         if let Some(a) = learning {
             ui.colored_label(DUB, format!("Press a button, pad or switch, or move a knob or pedal, for “{}”…", a.label()));
@@ -983,14 +992,35 @@ fn import_map(sh: &Arc<Shared>, ports: &[String]) {
     sh.say(msg);
 }
 
+/// Where people share their controller maps.
+const MAP_LIBRARY: &str = "https://williammaitland.net/controller-maps";
+
+/// A MIDI port's device: "nanoKONTROL2" from ALSA's "nanoKONTROL2:nanoKONTROL2 _ CTRL 20:0".
+/// Ports on macOS and Windows are named after the device already.
+fn device_name(port: &str) -> &str {
+    port.split(':').next().unwrap_or(port).trim()
+}
+
+/// The library, searching for the controller if just one is ticked.
+fn library_url(ticked: &[String]) -> String {
+    let mut devices: Vec<&str> = ticked.iter().map(|p| device_name(p)).filter(|d| !d.is_empty()).collect();
+    devices.dedup();
+    let [device] = devices[..] else { return MAP_LIBRARY.into() };
+    let q: String = device.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("{MAP_LIBRARY}?controller={q}")
+}
+
 fn export_map(sh: &Arc<Shared>) {
     let Some(path) = rfd::FileDialog::new().set_file_name("ouroboros-midi-map.json").add_filter("Ouroboros MIDI map", &["json"]).save_file() else { return };
+    let mut controllers: Vec<String> = sh.midi.settings.lock().controllers.iter().map(|p| device_name(p).to_string()).filter(|d| !d.is_empty()).collect();
+    controllers.dedup();
     let file = mc6::MapFile {
         format: mc6::MAP_FORMAT.into(),
         version: 1,
         name: "Ouroboros MIDI map".into(),
         made_by: format!("Ouroboros {}", env!("CARGO_PKG_VERSION")),
-        controllers: vec![],
+        // so importing it ticks the same controllers
+        controllers,
         replace: true,
         bindings: sh.midi.mapping.lock().bindings.clone(),
     };
@@ -1408,4 +1438,33 @@ fn open_controllers() -> Result<(), String> {
         "Ouroboros Controllers isn't installed. Get it from github.com/anotherwildo/akai-configurator."
     }
     .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_link_searches_for_the_one_controller() {
+        let ports = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(library_url(&ports(&["MIDI Mix:MIDI Mix MIDI 1 20:0"])), format!("{MAP_LIBRARY}?controller=MIDI%20Mix"));
+        assert_eq!(library_url(&ports(&["nanoKONTROL2"])), format!("{MAP_LIBRARY}?controller=nanoKONTROL2"));
+        assert_eq!(library_url(&ports(&["A", "B"])), MAP_LIBRARY);
+        assert_eq!(library_url(&[]), MAP_LIBRARY);
+    }
+
+    #[test]
+    fn imports_a_map_from_the_library() {
+        // as williammaitland.net/api/maps?id=… sends it
+        let text = r#"{ "format": "ouroboros-midi-map", "version": 1, "name": "Pads", "made_by": "williammaitland.net controller maps, by Al",
+            "controllers": ["nanoKONTROL2"], "replace": false,
+            "bindings": [{ "channel": 1, "cc": 10, "note": false, "program": false, "toggle": false, "action": { "RecPlay": 0 } },
+                         { "channel": 1, "cc": 11, "note": false, "program": false, "toggle": false, "action": "TapTempo" }] }"#;
+        let file = mc6::MapFile::parse(text).unwrap();
+        assert!(!file.replace);
+        let mut m = mc6::Mapping::default_for(16);
+        let before = m.bindings.len();
+        m.merge(&file.bindings, file.replace);
+        assert_eq!(m.bindings.len(), before + 2);
+    }
 }

@@ -122,7 +122,8 @@ Values above 0 light most buttons, and pad controllers pick colours by value.
 
 **Import map… / Export map…** (next to *Reset to MC6 Pro bank*) load and save
 the MIDI map as a file, so you can keep maps for different setups or share
-them. Importing adds the file's controls to your map and keeps the rest (the
+them. **Find a map…** opens the [controller map library](https://williammaitland.net/controller-maps),
+where you can download maps other people made and share your own. Importing adds the file's controls to your map and keeps the rest (the
 MC6 Pro's switches stay), and ticks the controllers the map is for if they're
 plugged in. [Ouroboros Controllers](https://github.com/anotherwildo/akai-configurator)
 (formerly Akai Configurator) makes ready-to-play maps for the Akai MIDImix and
