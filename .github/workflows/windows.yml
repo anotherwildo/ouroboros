@@ -1,0 +1,153 @@
+# Builds Ouroboros for Windows: an installer with the app, the CLAP and VST3 plugins
+# and the jam server.
+# Runs by hand (Actions tab, Run workflow), and for v* releases, which get it attached.
+name: Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [windows]   # only while this is being tested; a new workflow can't be run by hand yet
+  # a release published after its tag was pushed still gets its installer
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    if: ${{ github.event_name != 'release' || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: windows-latest
+    env:
+      # nothing else needs to be installed: Opus and Microsoft's C++ runtime are linked in
+      LIBOPUS_STATIC: "1"
+      RUSTFLAGS: "-C target-feature=+crt-static"
+      # the Opus source bundled with audiopus_sys asks for an old CMake; CMake 4 needs this to accept it
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - name: Tests
+        run: |
+          cargo test --release -p ouroboros -p ouroboros-engine --lib
+          # the jam tests play audio in real time: one at a time, and show what they measured
+          cargo test --release -p ouroboros-jam --lib -- --test-threads=1 --nocapture
+      - name: Build
+        run: |
+          cargo build --release -p ouroboros-jam
+          eval "$(packaging/native-audio.sh)"
+          cargo xtask bundle ouroboros --release --config "$NATIVE_AUDIO_CONFIG"
+          mkdir -p dist/windows
+          cp -r target/bundled/Ouroboros.exe target/bundled/Ouroboros.clap target/bundled/Ouroboros.vst3 \
+            target/release/ouroboros-jam.exe dist/windows/
+          ls -laR dist/windows
+      - name: Tests of the audio input
+        run: |
+          cd target/nih-plug-*/
+          cargo test --release --no-default-features --features standalone,vst3 --lib input_feed
+      - name: Icon and version
+        shell: pwsh
+        run: |
+          pip install --quiet pillow
+          python -c "from PIL import Image; Image.open('packaging/macos/Ouroboros.iconset/icon_256x256.png').save('dist/windows/Ouroboros.ico', sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])"
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          "VER=$ver" >> $env:GITHUB_ENV
+          choco install rcedit -y --no-progress | Out-Null
+          foreach ($x in @(@("Ouroboros.exe", "Ouroboros"), @("ouroboros-jam.exe", "Ouroboros Jam server"))) {
+            rcedit "dist\windows\$($x[0])" --set-icon dist\windows\Ouroboros.ico --set-file-version $ver --set-product-version $ver `
+              --set-version-string ProductName "Ouroboros" --set-version-string FileDescription $x[1] --set-version-string CompanyName "William Maitland"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DVersion=$env:VER" packaging\windows\Ouroboros.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "SETUP=dist/Ouroboros-$env:VER-Windows-Setup.exe" >> $env:GITHUB_ENV
+      - name: Install it and check the plugins and the jam server
+        shell: pwsh
+        run: |
+          $p = Start-Process $env:SETUP -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TYPE=custom /COMPONENTS="app,clap,vst3,jam"' -PassThru
+          if (-not $p.WaitForExit(180000) -or $p.ExitCode) { throw "installing failed: $($p.ExitCode)" }
+          $app = "$env:ProgramFiles\Ouroboros\Ouroboros.exe"
+          $clap = "$env:CommonProgramFiles\CLAP\Ouroboros.clap"
+          $vst3 = "$env:CommonProgramFiles\VST3\Ouroboros.vst3\Contents\x86_64-win\Ouroboros.vst3"
+          foreach ($f in $app, $clap, $vst3) { if (-not (Test-Path $f)) { throw "missing $f" } }
+          Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibrary(string f); [DllImport("kernel32", CharSet=CharSet.Ansi)] public static extern IntPtr GetProcAddress(IntPtr m, string n);'
+          foreach ($x in @(@($clap, "clap_entry"), @($vst3, "GetPluginFactory"))) {
+            $m = [W.K]::LoadLibrary($x[0]); if ($m -eq 0) { throw "can't load $($x[0])" }
+            if ([W.K]::GetProcAddress($m, $x[1]) -eq 0) { throw "$($x[1]) missing" }
+          }
+          $j = Start-Process "$env:ProgramFiles\Ouroboros\ouroboros-jam.exe" -ArgumentList "--port 22999" -PassThru -RedirectStandardOutput jam.txt -RedirectStandardError jam-err.txt
+          Start-Sleep 3
+          Get-Content jam.txt, jam-err.txt
+          if ($j.HasExited) { throw "the jam server stopped" }
+          if (-not (Get-NetUDPEndpoint -LocalPort 22999 -ErrorAction SilentlyContinue)) { throw "the jam server isn't listening" }
+          $j.Kill(); $j.WaitForExit()
+      - name: Open the window
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          # GitHub's machines have no graphics card, so give this copy a software one (Mesa);
+          # real PCs have their own
+          gh release download -R pal1000/mesa-dist-win -p "mesa3d-*-release-msvc.7z" -O mesa.7z
+          7z x mesa.7z -omesa -y | Out-Null
+          mkdir try | Out-Null
+          Copy-Item "$env:ProgramFiles\Ouroboros\Ouroboros.exe" try\
+          Copy-Item mesa\x64\*.dll try\
+          $p = Start-Process try\Ouroboros.exe -PassThru
+          $start = Get-Date
+          do {
+            Start-Sleep 1; $p.Refresh()
+          } until ($p.HasExited -or $p.MainWindowTitle -like "Ouroboros*" -or ((Get-Date) - $start).TotalSeconds -gt 60)
+          Start-Sleep 5; $p.Refresh()
+          $log = "$env:APPDATA\ouroboros\log.txt"
+          if (Test-Path $log) { "log:"; Get-Content $log }
+          if ($p.HasExited) { throw "it closed by itself: $($p.ExitCode)" }
+          "window: '$($p.MainWindowTitle)' after $([int]((Get-Date) - $start).TotalSeconds) s"
+          if ($p.MainWindowTitle -notlike "Ouroboros*") { throw "no window" }
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($img).CopyFromScreen(0, 0, 0, 0, $img.Size)
+          $img.Save("$PWD\window.png")
+          python -c "from PIL import Image; im = Image.open('window.png').convert('RGB'); print('screen', im.size, 'colours', len(set(im.getdata())))"
+          $p.CloseMainWindow() | Out-Null
+          if (-not $p.WaitForExit(15000)) { $p.Kill(); throw "it didn't close" }
+          "closed"
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          Start-Process "$env:ProgramFiles\Ouroboros\unins000.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 5
+          foreach ($f in "$env:ProgramFiles\Ouroboros\Ouroboros.exe", "$env:CommonProgramFiles\CLAP\Ouroboros.clap") { if (Test-Path $f) { throw "$f is still there" } }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window
+          path: window.png
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ouroboros-Windows
+          path: ${{ env.SETUP }}
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the tag can be pushed before its release is published; then the
+          # release's own "published" run attaches the installer
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::notice::No published release for $GITHUB_REF_NAME yet. The installer will be attached when it's published."
+            exit 0
+          fi
+          gh release upload "$GITHUB_REF_NAME" "$SETUP" --clobber

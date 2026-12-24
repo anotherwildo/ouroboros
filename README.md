@@ -1,6 +1,6 @@
 # Ouroboros
 
-A six-track live looper for Linux in the style of the BOSS RC-600. It works as an
+A six-track live looper for Linux, macOS and Windows in the style of the BOSS RC-600. It works as an
 **app** and as a **CLAP / VST3 plugin** for Bitwig and other DAWs. It's built to
 be played with your feet from a **Morningstar MC6 Pro**: it can write a
 ready-made bank to the MC6 Pro, and the switch lights show whether each track
@@ -68,6 +68,31 @@ records from your default input. To use other inputs, run
 `ouroboros --connect-jack-inputs 'device:capture_1,device:capture_2'` or
 connect it in qpwgraph.
 
+### Windows 10 or 11
+
+Run `Ouroboros-…-Windows-Setup.exe` from the
+[latest release](https://github.com/anotherwildo/ouroboros/releases) that has one. It
+installs the app and, if you leave them ticked, the CLAP and VST3 plugins. Until it's
+signed, Windows warns you: click **More info**, then **Run anyway**.
+
+- **Sound:** the app uses Windows's default input and output (Settings > System > Sound).
+  Windows adds some delay to what you play, so for playing live, use the plugin in a DAW
+  with your interface's ASIO driver, or start [JACK](https://jackaudio.org) first and the
+  app uses that.
+- **No input?** Check Settings > Privacy & security > Microphone, and *Let desktop apps
+  access your microphone*. `%APPDATA%\ouroboros\log.txt` says which devices were opened.
+- **MIDI controllers** often work with one program at a time. Turn the MC6 Pro off in your
+  DAW and close the Morningstar editor.
+- **MIDI clock with BeatPad:** Windows apps can't make MIDI ports. Make ports named
+  `BeatPad clock out` and `BeatPad clock in` in a virtual MIDI cable program such as
+  loopMIDI, and the buttons under *Clock & sync* find them.
+
+### macOS
+
+Download the zip from the releases page; the notes inside say what goes where. The app
+uses the Mac's default input and output (System Settings > Sound) and asks to use the
+microphone the first time.
+
 ## In Bitwig
 
 1. Put **Ouroboros** on an audio track whose input is your guitar, mic or
@@ -107,7 +132,7 @@ Arch packages install it too.
 
 To name every switch, give it your own colours and messages, or set the pedal
 up for Bitwig as well, click **Customise the bank in Ouroboros Controllers…**
-under *MC6 Pro & MIDI* (Linux). Its MC6 Pro tab writes the same looper bank,
+under *MC6 Pro & MIDI*. Its MC6 Pro tab writes the same looper bank,
 with a name and colours for every switch, and can save banks as files.
 
 Plug the MC6 Pro in over USB. Ouroboros finds it on its own and shows
@@ -154,7 +179,8 @@ MC8) get on/off lights instead of colours ("Switch lights" setting).
 
 ## Memories
 
-Memories are saved in `~/.local/share/ouroboros/memories/01` … `99`, as
+Memories are saved in `~/.local/share/ouroboros/memories/01` … `99` (on a Mac, in
+`~/Library/Application Support/ouroboros`; on Windows, in `%APPDATA%\ouroboros`), as
 32-bit WAV files (one per track) plus `memory.json`, so you can open the loops
 in Bitwig or Audacity. Choosing an empty memory clears the tracks, like on the
 RC-600.
