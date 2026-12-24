@@ -64,8 +64,8 @@ pub struct MidiStatus {
     pub ok: bool,
     pub error: Option<String>,
     pub controller: Option<String>,
-    /// The controller is there but couldn't be opened.
-    pub controller_busy: Option<String>,
+    /// Controllers that are there but couldn't be opened.
+    pub busy: Vec<String>,
     /// Other controllers connected right now.
     pub others: Vec<String>,
     pub ports_in: Vec<String>,

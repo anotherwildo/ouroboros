@@ -29,6 +29,9 @@ ouroboros-jam = { path = "jam" }
 ouroboros-engine = { path = "engine" }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = "0.9"
 

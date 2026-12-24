@@ -1,10 +1,10 @@
 # Ouroboros
 
 A six-track live looper for Linux, macOS and Windows in the style of the BOSS RC-600. It works as an
-**app** and as a **CLAP / VST3 plugin** for Bitwig and other DAWs. It's built to
-be played with your feet from a **Morningstar MC6 Pro**: it can write a
-ready-made bank to the MC6 Pro, and the switch lights show whether each track
-is recording, dubbing, playing or stopped.
+**app** and as a **CLAP / VST3 plugin** for your DAW. Play it from **any MIDI
+controller**, with your feet or your hands: footswitches, pads, keyboards, knobs and
+pedals. Buttons with lights show whether each track is recording, dubbing, playing or
+stopped. There's also a ready-made bank for the Morningstar MC6 Pro pedal.
 
 ![Ouroboros](docs/screenshot.png)
 
@@ -81,8 +81,9 @@ signed, Windows warns you: click **More info**, then **Run anyway**.
   app uses that.
 - **No input?** Check Settings > Privacy & security > Microphone, and *Let desktop apps
   access your microphone*. `%APPDATA%\ouroboros\log.txt` says which devices were opened.
-- **MIDI controllers** often work with one program at a time. Turn the MC6 Pro off in your
-  DAW and close the Morningstar editor.
+- **MIDI controllers** often work with one program at a time. If one says *in
+  use by another program*, turn it off in your DAW or close the program that uses it, such
+  as the maker's editor.
 - **MIDI clock with BeatPad:** Windows apps can't make MIDI ports. Make ports named
   `BeatPad clock out` and `BeatPad clock in` in a virtual MIDI cable program such as
   loopMIDI, and the buttons under *Clock & sync* find them.
@@ -100,9 +101,9 @@ microphone the first time.
 2. Set **Clock** to *Bitwig / DAW* (the default in the plugin). Loops lock to
    Bitwig's tempo and restart with its transport. Even when Bitwig is stopped,
    the looper keeps running at Bitwig's tempo.
-3. The MC6 Pro connects to the plugin directly. Leave it **off** as a
-   controller in Bitwig's settings, or switch the plugin to "take the
-   footswitch MIDI from the DAW track" under *MC6 Pro & MIDI*.
+3. Your controller connects to the plugin directly. Leave it **off** as a
+   controller in Bitwig's settings, or untick *Connect to controllers directly*
+   to take its MIDI from the DAW track.
 
 The plugin's settings are saved with your Bitwig project. Save the loops
 themselves to a **memory** (*Write*), because loops are not stored in the
@@ -132,11 +133,11 @@ Arch packages install it too.
 
 To name every switch, give it your own colours and messages, or set the pedal
 up for Bitwig as well, click **Customise the bank in Ouroboros Controllers…**
-under *MC6 Pro & MIDI*. Its MC6 Pro tab writes the same looper bank,
+on the *MIDI controllers* tab. Its MC6 Pro tab writes the same looper bank,
 with a name and colours for every switch, and can save banks as files.
 
 Plug the MC6 Pro in over USB. Ouroboros finds it on its own and shows
-*Connected* under **MC6 Pro & MIDI**.
+*Connected* on the **MIDI controllers** tab.
 
 **Load the bank.** On the MC6 Pro, go to an empty bank. Then, in
 Ouroboros, choose **Write the looper bank to the MC6 Pro… → Write it**. This
