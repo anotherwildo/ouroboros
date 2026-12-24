@@ -387,7 +387,7 @@ fn track(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui, t: usize, w: f32) {
         if resp.clicked() {
             action = Some(Action::RecPlay(t));
         }
-        resp.on_hover_text("Rec / Dub / Play (MC6: switch press)");
+        resp.on_hover_text("Rec / Dub / Play (or use any MIDI controller)");
     });
     // length
     let tr = &l.tracks[t];
@@ -674,7 +674,7 @@ fn jam_tab(ui: &mut egui::Ui, sh: &Arc<Shared>) {
 
 fn help_tab(ui: &mut egui::Ui, st: &mut Ui) {
     ui.add_space(6.0);
-    let guide = ("Setup guide, MIDI controllers and the MC6 Pro bank", "https://github.com/anotherwildo/ouroboros#readme");
+    let guide = ("Setup guide and MIDI controllers", "https://github.com/anotherwildo/ouroboros#readme");
     crate::tutor::help_button(ui, &mut st.tutor, crate::STANDALONE.load(Ordering::Relaxed), GOLD);
     ui.add_space(4.0);
     crate::support::panel(ui, &mut st.wildo, "Ouroboros", GOLD, 128.0, guide);
@@ -793,11 +793,18 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
                 }
                 if status.others.contains(p) {
                     ui.label(RichText::new("connected").small().color(PLAY));
+                } else if status.busy.contains(p) {
+                    ui.label(RichText::new("in use by another program").small().color(DUB))
+                        .on_hover_text("Close the other program that uses it, or the other copy of Ouroboros");
                 }
             });
         }
         if status.ports_in.is_empty() {
-            ui.label(RichText::new("No MIDI devices found.").color(DIM));
+            ui.label(RichText::new("No MIDI devices found. Plug one in and it shows up here.").color(DIM));
+        }
+        if !standalone {
+            ui.checkbox(&mut s.direct, "Connect to controllers directly")
+                .on_hover_text("Off: take controller MIDI from the DAW track instead (route it to this track)");
         }
         ui.horizontal(|ui| {
             ui.checkbox(&mut s.lights, "Light their buttons").on_hover_text("Sends each mapped button a value for its track's state");
@@ -810,13 +817,10 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
             }
         });
         ui.separator();
-        ui.label(RichText::new("Morningstar MC6 Pro").strong());
+        ui.label(RichText::new("Morningstar pedals (MC6 Pro)").strong());
         match &status.controller {
             Some(n) => ui.colored_label(PLAY, format!("Connected: {n}")),
-            None => match &status.controller_busy {
-                Some(n) => ui.colored_label(DUB, format!("{n} is in use by another program. Close that program, or the other copy of Ouroboros.")),
-                None => ui.colored_label(DIM, "No MC6 Pro found (plug it in over USB)"),
-            },
+            None => ui.colored_label(DIM, "Only for this pedal. Not connected."),
         };
         ui.horizontal(|ui| {
             ui.label("Device name contains");
@@ -824,10 +828,6 @@ fn controller_tab(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
             ui.label("Channel");
             ui.add(egui::DragValue::new(&mut s.channel).range(1..=16));
         });
-        if !standalone {
-            ui.checkbox(&mut s.direct, "Connect to controllers directly")
-                .on_hover_text("Off: take controller MIDI from the DAW track instead (route it to this track in Bitwig)");
-        }
         ui.horizontal(|ui| {
             ui.label("Switch lights");
             egui::ComboBox::from_id_salt("fb")
@@ -1372,7 +1372,7 @@ fn status_bar(ui: &mut egui::Ui, sh: &Arc<Shared>) {
     let msg = sh.status.lock().clone();
     let text = match msg {
         Some((m, t)) if t.elapsed().as_secs() < 6 => m,
-        _ => "Click a track's circle to record · MC6 Pro: press = rec/dub/play, hold = undo · page 2: stop (hold = clear)".into(),
+        _ => "Click a track's circle to record · Play it from any MIDI controller: tick it under MIDI controllers, then use Learn".into(),
     };
     ui.label(RichText::new(text).small().color(DIM));
 }

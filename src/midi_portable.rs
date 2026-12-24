@@ -120,6 +120,14 @@ impl Midi {
             // ---- connections
             if last_scan.elapsed() > Duration::from_secs(2) {
                 last_scan = Instant::now();
+                // CoreMIDI only notices devices plugged in later while the run loop of the thread
+                // that used it first is running. In the app that's this thread.
+                #[cfg(target_os = "macos")]
+                core_foundation::runloop::CFRunLoop::run_in_mode(
+                    unsafe { core_foundation::runloop::kCFRunLoopDefaultMode },
+                    Duration::from_millis(1),
+                    false,
+                );
                 let st = self.settings.lock().clone();
                 let hint = st.controller.to_lowercase();
                 let ins = input_names();
@@ -130,10 +138,7 @@ impl Midi {
                 let found_in = if st.direct { ins.iter().find(|n| matches(n)).cloned() } else { None };
                 if ctl_from.as_ref().map(|c| &c.name) != found_in.as_ref() {
                     ctl_from = found_in.as_ref().and_then(|n| open_input(n, Src::Control, &tx).map(|conn| Conn { name: n.clone(), conn }));
-                    let mut s = self.status.lock();
-                    s.controller = ctl_from.as_ref().map(|c| c.name.clone());
-                    // Windows usually lets one program at a time use a MIDI device
-                    s.controller_busy = if ctl_from.is_none() { found_in.clone() } else { None };
+                    self.status.lock().controller = ctl_from.as_ref().map(|c| c.name.clone());
                 }
                 let found_out = outs.iter().find(|n| matches(n)).cloned();
                 if fb_to.as_ref().map(|c| &c.name) != found_out.as_ref() {
@@ -177,7 +182,16 @@ impl Midi {
                         }
                     }
                 }
-                self.status.lock().others = others_from.iter().map(|c| c.name.clone()).collect();
+                {
+                    // Windows usually lets one program at a time use a MIDI device
+                    let mut busy: Vec<String> = want_in.iter().filter(|n| !others_from.iter().any(|c| c.name == ***n)).map(|n| (*n).clone()).collect();
+                    if ctl_from.is_none() {
+                        busy.extend(found_in.clone());
+                    }
+                    let mut s = self.status.lock();
+                    s.others = others_from.iter().map(|c| c.name.clone()).collect();
+                    s.busy = busy;
+                }
 
                 // clock
                 let want_clk = (!st.clock_in.is_empty() && ins.contains(&st.clock_in)).then(|| st.clock_in.clone());

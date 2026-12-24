@@ -1,6 +1,6 @@
 //! Ouroboros: a six-track live looper in the style of the BOSS RC-600, as a
 //! CLAP/VST3 plugin and a standalone app, built to be played from a
-//! Morningstar MC6 Pro (or any MIDI footswitch).
+//! MIDI footswitch or controller (with a ready-made bank for the Morningstar MC6 Pro).
 
 mod gui;
 mod tutor;
@@ -480,7 +480,7 @@ impl Drop for Ouroboros {
 
 impl ClapPlugin for Ouroboros {
     const CLAP_ID: &'static str = "net.williammaitland.ouroboros";
-    const CLAP_DESCRIPTION: Option<&'static str> = Some("Six-track live looper (RC-600 style) for the Morningstar MC6 Pro");
+    const CLAP_DESCRIPTION: Option<&'static str> = Some("Six-track live looper (RC-600 style) for any MIDI controller");
     const CLAP_MANUAL_URL: Option<&'static str> = Some(Self::URL);
     const CLAP_SUPPORT_URL: Option<&'static str> = Some(Self::URL);
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::AudioEffect, ClapFeature::Stereo, ClapFeature::Sampler, ClapFeature::Delay];
