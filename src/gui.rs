@@ -245,7 +245,7 @@ fn top_bar(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
         if toggle(ui, l.cfg.auto_rec, "AUTO REC", REC).on_hover_text("Recording waits until you play").clicked() {
             l.cfg.auto_rec = !l.cfg.auto_rec;
         }
-        if toggle(ui, l.cfg.monitor_input, "MONITOR", PLAY).on_hover_text("Hear the input through the looper").clicked() {
+        if toggle(ui, l.cfg.monitor_input, "MONITOR", PLAY).on_hover_text("Hear your inputs through the looper").clicked() {
             l.cfg.monitor_input = !l.cfg.monitor_input;
         }
         egui::ComboBox::from_id_salt("inmode")
@@ -443,13 +443,21 @@ fn track(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui, t: usize, w: f32) {
             s.dub = if s.dub == DubMode::Replace { DubMode::Overdub } else { DubMode::Replace };
         }
     });
+    let app = crate::STANDALONE.load(Ordering::Relaxed);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Length").small().color(DIM));
+        // the app also has an input for each track; a DAW gives the plugin just one
+        if app {
+            track_input(ui, sh, s, t, w / 2.0 - 8.0);
+        } else {
+            ui.label(RichText::new("Length").small().color(DIM));
+        }
+        let name = if app { "Len: " } else { "" };
         egui::ComboBox::from_id_salt(("meas", t))
-            .width(w - 60.0)
+            .width(if app { w / 2.0 - 8.0 } else { w - 60.0 })
             .selected_text(match s.measures {
-                Measures::Auto => "Auto".to_string(),
-                Measures::Free => "Free".to_string(),
+                Measures::Auto => format!("{name}Auto"),
+                Measures::Free => format!("{name}Free"),
+                Measures::Bars(b) if app => format!("{name}{b}"),
                 Measures::Bars(b) => format!("{b} measures"),
             })
             .show_ui(ui, |ui| {
@@ -491,6 +499,38 @@ fn track(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui, t: usize, w: f32) {
     if let Some(a) = action {
         l.action(a);
     }
+}
+
+/// Which of the interface's inputs a track records.
+fn track_input(ui: &mut egui::Ui, sh: &Shared, s: &mut TrackSettings, t: usize, w: f32) {
+    let text = match s.source {
+        None => "In: main".to_string(),
+        Some(i) => format!("In: {}", i.label()),
+    };
+    egui::ComboBox::from_id_salt(("source", t))
+        .width(w)
+        .height(420.0)
+        .selected_text(text)
+        .show_ui(ui, |ui| {
+            ui.set_min_width(230.0);
+            ui.selectable_value(&mut s.source, None, "The main input");
+            let mut choices = sh.inputs.choices();
+            // kept while the interface is unplugged
+            if let Some(i) = s.source.filter(|i| !choices.contains(i)) {
+                choices.push(i);
+            }
+            for c in choices {
+                // a light on the ones with something playing
+                let on = c.inputs().any(|i| sh.inputs.peak(i) > 0.01);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.5, if on { PLAY } else { Color32::from_gray(60) });
+                    ui.selectable_value(&mut s.source, Some(c), sh.inputs.describe(c));
+                });
+            }
+        })
+        .response
+        .on_hover_text("What this track records: the main input, or an input of your audio interface for itself");
 }
 
 fn now_ms() -> u128 {

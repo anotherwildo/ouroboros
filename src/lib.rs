@@ -3,6 +3,7 @@
 //! MIDI footswitch or controller (with a ready-made bank for the Morningstar MC6 Pro).
 
 mod gui;
+pub mod inputs;
 mod tutor;
 pub use ouroboros_engine::{beatpad, edit, fx, looper, mc6, memory, platform, rhythm};
 pub use ouroboros_jam as jam;
@@ -29,6 +30,8 @@ pub static STANDALONE: AtomicBool = AtomicBool::new(false);
 pub struct Shared {
     pub looper: Mutex<Looper>,
     pub midi: Arc<Midi>,
+    /// all the inputs the app has, for tracks with one of their own
+    pub inputs: inputs::Inputs,
     pub memory_names: Mutex<Vec<String>>,
     pub memory_name: Mutex<String>,
     pub rhythm_request: Mutex<Option<RhythmSettings>>,
@@ -216,7 +219,8 @@ pub struct OuroborosParams {
     state: StateField,
 }
 
-pub struct Ouroboros {
+/// The plugin, or, with `ALL`, the app, which has all of the audio interface's inputs as well.
+pub struct Looping<const ALL: bool> {
     params: Arc<OuroborosParams>,
     shared: Arc<Shared>,
     follower: ClockFollower,
@@ -224,13 +228,19 @@ pub struct Ouroboros {
     jam: Option<jam::client::AudioEnds>,
 }
 
-impl Default for Ouroboros {
+/// The plugin.
+pub type Ouroboros = Looping<false>;
+/// The app.
+pub type App = Looping<true>;
+
+impl<const ALL: bool> Default for Looping<ALL> {
     fn default() -> Self {
         let looper = Looper::new(48000.0, Pool::start(96));
         let midi = Midi::new();
         let shared = Arc::new(Shared {
             looper: Mutex::new(looper),
             midi,
+            inputs: Default::default(),
             memory_names: Mutex::new(memory::names()),
             memory_name: Mutex::new(String::new()),
             rhythm_request: Mutex::new(None),
@@ -268,6 +278,9 @@ fn start_worker(sh: &Arc<Shared>) {
     let _ = std::thread::Builder::new().name("ouroboros-worker".into()).spawn(move || {
         let mut last_save = Instant::now();
         let mut last_state = String::new();
+        let mut watch = inputs::Watch::default();
+        let mut looked = Instant::now();
+        let testing = std::env::var_os("OUROBOROS_AUDIO_TEST").is_some();
         loop {
             std::thread::sleep(Duration::from_millis(20));
             let Some(sh) = weak.upgrade() else { return };
@@ -331,6 +344,15 @@ fn start_worker(sh: &Arc<Shared>) {
             if let Some(msg) = sh.looper.lock().message.take() {
                 sh.say(msg);
             }
+            if STANDALONE.load(Ordering::Relaxed) && looked.elapsed() > Duration::from_millis(250) {
+                looked = Instant::now();
+                watch.look(&sh.inputs);
+                if testing {
+                    let on: Vec<String> = (0..inputs::N).map(|c| format!("{:.2}", sh.inputs.peak(c))).collect();
+                    nih_log!("Inputs: {}, main {:?}", on.join(" "), sh.inputs.main());
+                }
+                sh.inputs.fall();
+            }
             if STANDALONE.load(Ordering::Relaxed) && last_save.elapsed() > Duration::from_secs(3) {
                 last_save = Instant::now();
                 let text = serde_json::to_string_pretty(&AppState::capture(&sh)).unwrap_or_default();
@@ -346,20 +368,27 @@ fn start_worker(sh: &Arc<Shared>) {
     });
 }
 
-impl Plugin for Ouroboros {
+const STEREO: AudioIOLayout = AudioIOLayout {
+    main_input_channels: NonZeroU32::new(2),
+    main_output_channels: NonZeroU32::new(2),
+    ..AudioIOLayout::const_default()
+};
+
+/// Stereo, plus the interface's inputs just as they are.
+const ALL_INPUTS: AudioIOLayout = AudioIOLayout {
+    aux_input_ports: &[new_nonzero_u32(inputs::N as u32)],
+    names: PortNames { aux_inputs: &["Track inputs"], ..PortNames::const_default() },
+    ..STEREO
+};
+
+impl<const ALL: bool> Plugin for Looping<ALL> {
     const NAME: &'static str = "Ouroboros";
     const VENDOR: &'static str = "William Maitland";
     const URL: &'static str = "https://github.com/anotherwildo/ouroboros";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
-    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[
-        AudioIOLayout {
-            main_input_channels: NonZeroU32::new(2),
-            main_output_channels: NonZeroU32::new(2),
-            ..AudioIOLayout::const_default()
-        },
-    ];
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = if ALL { &[ALL_INPUTS] } else { &[STEREO] };
 
     const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
     const MIDI_OUTPUT: MidiConfig = MidiConfig::None;
@@ -389,7 +418,7 @@ impl Plugin for Ouroboros {
 
     fn deactivate(&mut self) {}
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, ctx: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, ctx: &mut impl ProcessContext<Self>) -> ProcessStatus {
         let n = buffer.samples();
         let t = ctx.transport();
         let sr = t.sample_rate as f64;
@@ -421,6 +450,15 @@ impl Plugin for Ouroboros {
             ClockSource::MidiClock => self.follower.next(midi.clock(), n, sr),
             ClockSource::Internal => ExtClock::default(),
         };
+        // the interface's inputs, in the app
+        let mut all: [&[f32]; inputs::N] = [&[]; inputs::N];
+        if let Some(b) = aux.inputs.first_mut() {
+            for (a, c) in all.iter_mut().zip(b.as_slice_immutable()) {
+                *a = c;
+            }
+            self.shared.inputs.listen(&all);
+        }
+        let all = looper::Inputs { channels: &all, at: 0, main: self.shared.inputs.main() };
         let chans = buffer.as_slice();
         if let Some(mut swap) = self.shared.jam_swap.try_lock() {
             if let Some(ends) = swap.take() {
@@ -431,14 +469,14 @@ impl Plugin for Ouroboros {
         let listen = f32::from_bits(self.shared.jam_listen.load(Ordering::Relaxed));
         if chans.len() >= 2 {
             let (a, b) = chans.split_at_mut(1);
-            l.process(a[0], b[0], ext);
+            l.process_with(a[0], b[0], ext, &all);
             // the jam: send what you hear of yourself, then add the others
             if let Some(j) = self.jam.as_mut() {
                 j.process(a[0], b[0], sr as f32, send, listen);
             }
         } else if let Some(c) = chans.first_mut() {
             let mut r = c.to_vec();
-            l.process(c, &mut r, ext);
+            l.process_with(c, &mut r, ext, &all);
             if let Some(j) = self.jam.as_mut() {
                 j.process(c, &mut r, sr as f32, send, listen);
             }
@@ -472,7 +510,7 @@ impl Plugin for Ouroboros {
     }
 }
 
-impl Drop for Ouroboros {
+impl<const ALL: bool> Drop for Looping<ALL> {
     fn drop(&mut self) {
         self.shared.midi.shutdown();
     }

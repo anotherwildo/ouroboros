@@ -36,6 +36,9 @@ core-foundation = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = "0.9"
+# connects the app's ports to the audio interface (the version nih-plug uses)
+jack = "0.11.4"
+jack-sys = "0.5.1"
 
 [features]
 # use the midir MIDI code (macOS's) on Linux too, for testing it

@@ -40,6 +40,11 @@ stopped. There's also a ready-made bank for the Morningstar MC6 Pro pedal.
   loops, effects, rhythm) to a WAV file in `~/Music/Ouroboros`.
 - **Mono or stereo input.** Record both inputs in stereo, or put a guitar or
   mic on input 1 (or input 2) on both sides.
+- **An input for each track.** In the app, each track can record an input of your
+  audio interface for itself (the first 16, one or a pair): guitar on track 1,
+  vocals on track 2, recorded at the same time if you like. Choose it under **In** on
+  the track, where a green light shows which inputs have something playing. The
+  others record the main input.
 - **99 memories.** Each one holds all six loops, their settings and the
   tempo. Step through them from the MC6 Pro.
 - **MIDI clock in and out.** Ouroboros and BeatPad can follow each other.
@@ -64,9 +69,11 @@ This installs:
 
 The app uses JACK for audio, which PipeWire provides on Fedora (the
 `pipewire-jack-audio-connection-kit` package, normally already installed). It
-records from your default input. To use other inputs, run
+records from your default input. To use other inputs, choose one for each
+track under **In**, run
 `ouroboros --connect-jack-inputs 'device:capture_1,device:capture_2'` or
-connect it in qpwgraph.
+connect the app's `input_1` and `input_2` in qpwgraph. The ports called `track_inputs`
+are the ones the tracks choose from: the app connects them to your interface.
 
 ### Windows 10 or 11
 

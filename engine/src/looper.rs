@@ -193,8 +193,30 @@ pub struct TrackSettings {
     pub dub: DubMode,
     /// Record from the input (off = this track ignores the input).
     pub input: bool,
+    /// An input of the interface for this track alone; None for the looper's main input.
+    pub source: Option<Source>,
     pub fx: FxSettings,
     pub name: String,
+}
+
+/// Inputs of the audio interface (in the app, see `Looper::process_with`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    /// counted from 0
+    pub first: usize,
+    /// two inputs, left and right; otherwise one, heard on both sides
+    pub stereo: bool,
+}
+
+impl Source {
+    pub fn inputs(self) -> std::ops::Range<usize> {
+        self.first..self.first + 1 + self.stereo as usize
+    }
+
+    /// "3", or "3+4"
+    pub fn label(self) -> String {
+        if self.stereo { format!("{}+{}", self.first + 1, self.first + 2) } else { format!("{}", self.first + 1) }
+    }
 }
 
 impl Default for TrackSettings {
@@ -202,7 +224,7 @@ impl Default for TrackSettings {
         Self {
             level: 0.8, pan: 0.0, reverse: false, one_shot: false, sync: true,
             measures: Measures::Auto, start: StartMode::Immediate, stop: StopMode::Immediate,
-            dub: DubMode::Overdub, input: true, fx: FxSettings::default(), name: String::new(),
+            dub: DubMode::Overdub, input: true, source: None, fx: FxSettings::default(), name: String::new(),
         }
     }
 }
@@ -396,6 +418,8 @@ pub struct Track {
     /// Stopped by the transport; restart when it starts again.
     resume: bool,
     fx: FxUnit,
+    /// the input effects on this track's own input
+    in_fx: FxUnit,
     pub peak: f32,
     pub version: u32,
 }
@@ -409,7 +433,7 @@ impl Track {
             free_pos: 0.0, phase: 0.0, pending: None, undo: vec![], redo: vec![],
             layer: None, touched: Vec::with_capacity(MAX_CHUNKS), last_was_undo: false,
             gain: 1.0, gain_to: 1.0, gain_step: 0.0, stop_after_fade: false, resume: false,
-            fx: FxUnit::new(sr), peak: 0.0, version: 0,
+            fx: FxUnit::new(sr), in_fx: FxUnit::new(sr), peak: 0.0, version: 0,
         }
     }
 
@@ -603,6 +627,26 @@ pub struct ExtClock {
     pub tempo: Option<f64>,
 }
 
+/// All the inputs of the audio interface, for one block.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Inputs<'a> {
+    pub channels: &'a [&'a [f32]],
+    /// where this block starts in them
+    pub at: usize,
+    /// which of them the main input is: the first, and how many (0 if it isn't one of them)
+    pub main: (usize, usize),
+}
+
+impl Inputs<'_> {
+    /// Input `c`, or silence if there's no such input.
+    fn read(&self, c: usize, out: &mut [f32]) {
+        match self.channels.get(c).and_then(|x| x.get(self.at..self.at + out.len())) {
+            Some(x) => out.copy_from_slice(x),
+            None => out.fill(0.0),
+        }
+    }
+}
+
 /// Snapshot of track states for the screen and the MC6 Pro LEDs.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct TrackView {
@@ -638,6 +682,8 @@ pub struct Looper {
     scratch: Vec<[Vec<f32>; 2]>,
     in_l: Vec<f32>,
     in_r: Vec<f32>,
+    /// what the tracks with an input of their own hear
+    own: Vec<[Vec<f32>; 2]>,
     pub in_peak: f32,
     pub out_peak: f32,
     /// MIDI clock ticks crossed in the last block (sample offset), for clock out.
@@ -666,7 +712,8 @@ impl Looper {
             count_in_until: None, taps: vec![], tapped: false, clock_shift: 0.0, frames: 0, last_track: 0,
             input_fx: FxUnit::new(sr as f32),
             scratch: (0..N_TRACKS).map(|_| [vec![0.0; 8192], vec![0.0; 8192]]).collect(),
-            in_l: vec![0.0; 8192], in_r: vec![0.0; 8192], in_peak: 0.0, out_peak: 0.0,
+            in_l: vec![0.0; 8192], in_r: vec![0.0; 8192],
+            own: (0..N_TRACKS).map(|_| [vec![0.0; 8192], vec![0.0; 8192]]).collect(), in_peak: 0.0, out_peak: 0.0,
             clock_ticks: Vec::with_capacity(256), clock_started: false, clock_stopped: false,
             memory: 0, memory_request: None, message: None, recorder: None,
         }
@@ -677,6 +724,7 @@ impl Looper {
             self.sr = sr;
             for t in &mut self.tracks {
                 t.fx = FxUnit::new(sr as f32);
+                t.in_fx = FxUnit::new(sr as f32);
             }
             self.input_fx = FxUnit::new(sr as f32);
         }
@@ -684,7 +732,7 @@ impl Looper {
         if self.in_l.len() < n {
             self.in_l = vec![0.0; n];
             self.in_r = vec![0.0; n];
-            for s in &mut self.scratch {
+            for s in self.scratch.iter_mut().chain(&mut self.own) {
                 *s = [vec![0.0; n], vec![0.0; n]];
             }
         }
@@ -1211,16 +1259,21 @@ impl Looper {
 
     /// Process one block: input in `l`/`r` is replaced by the output.
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32], ext: ExtClock) {
+        self.process_with(l, r, ext, &Inputs::default());
+    }
+
+    /// `process`, with all of the interface's inputs for the tracks that have one of their own.
+    pub fn process_with(&mut self, l: &mut [f32], r: &mut [f32], ext: ExtClock, inputs: &Inputs) {
         let n = l.len();
         if n > self.in_l.len() {
             // the host sent a bigger block than promised: process it in pieces
             let half = n / 2;
             let (l1, l2) = l.split_at_mut(half);
             let (r1, r2) = r.split_at_mut(half);
-            self.process(l1, r1, ext);
+            self.process_with(l1, r1, ext, inputs);
             let mut e2 = ext;
             e2.ppq = ext.ppq.map(|p| p + half as f64 * self.tempo / 60.0 / self.sr);
-            self.process(l2, r2, e2);
+            self.process_with(l2, r2, e2, &Inputs { at: inputs.at + half, ..*inputs });
             return;
         }
         self.clock_ticks.clear();
@@ -1326,6 +1379,25 @@ impl Looper {
         for i in 0..n {
             pk = pk.max(il[i].abs()).max(ir[i].abs());
         }
+        for t in 0..N_TRACKS {
+            let Some(src) = self.tracks[t].s.source.filter(|_| self.tracks[t].s.input) else { continue };
+            // two tracks on the same input hear the same thing
+            let same = (0..t).find(|o| self.tracks[*o].s.input && self.tracks[*o].s.source == Some(src));
+            let (before, here) = self.own.split_at_mut(t);
+            let [ol, or] = &mut here[0];
+            let (ol, or) = (&mut ol[..n], &mut or[..n]);
+            if let Some(o) = same {
+                ol.copy_from_slice(&before[o][0][..n]);
+                or.copy_from_slice(&before[o][1][..n]);
+                continue;
+            }
+            inputs.read(src.first, ol);
+            inputs.read(src.first + src.stereo as usize, or);
+            self.tracks[t].in_fx.process(&ifx, ol, or, self.tempo, ppq0);
+            for i in 0..n {
+                pk = pk.max(ol[i].abs()).max(or[i].abs());
+            }
+        }
         self.in_peak = self.in_peak.max(pk);
 
         // ---- tracks
@@ -1335,9 +1407,13 @@ impl Looper {
         }
 
         // ---- mix
-        let mon = self.cfg.monitor_input;
+        let (mon_main, mon_own) = if self.cfg.monitor_input { self.monitored(inputs) } else { (false, [false; N_TRACKS]) };
         for i in 0..n {
-            let (mut ol, mut or) = if mon { (self.in_l[i], self.in_r[i]) } else { (0.0, 0.0) };
+            let (mut ol, mut or) = if mon_main { (self.in_l[i], self.in_r[i]) } else { (0.0, 0.0) };
+            for t in (0..N_TRACKS).filter(|t| mon_own[*t]) {
+                ol += self.own[t][0][i];
+                or += self.own[t][1][i];
+            }
             for t in 0..N_TRACKS {
                 ol += self.scratch[t][0][i];
                 or += self.scratch[t][1][i];
@@ -1371,6 +1447,29 @@ impl Looper {
         self.clock_shift = 0.0;
     }
 
+    /// What you hear of yourself: the main input, unless every track has an input of its own,
+    /// and the tracks' own inputs. No input is heard twice.
+    fn monitored(&self, inputs: &Inputs) -> (bool, [bool; N_TRACKS]) {
+        let own = |t: usize| self.tracks[t].s.source.filter(|_| self.tracks[t].s.input);
+        let main = (0..N_TRACKS).any(|t| own(t).is_none() && self.tracks[t].s.input) || (0..N_TRACKS).all(|t| own(t).is_none());
+        let mut heard = 0u64;
+        let bits = |r: std::ops::Range<usize>| r.filter(|c| *c < 64).fold(0u64, |a, c| a | 1 << c);
+        if main {
+            heard = bits(inputs.main.0..inputs.main.0 + inputs.main.1);
+        }
+        let mut on = [false; N_TRACKS];
+        for stereo in [true, false] {
+            for t in 0..N_TRACKS {
+                if let Some(s) = own(t).filter(|s| s.stereo == stereo) {
+                    let b = bits(s.inputs());
+                    on[t] = b & !heard != 0;
+                    heard |= b;
+                }
+            }
+        }
+        (main, on)
+    }
+
     fn run_track(&mut self, t: usize, n: usize, ppq0: f64, bps: f64, fpb: f64) {
         let running = self.running;
         let thr = self.cfg.auto_rec_threshold;
@@ -1395,7 +1494,11 @@ impl Looper {
                 }
             }
             let tr = &mut self.tracks[t];
-            let (xl, xr) = if tr.s.input { (self.in_l[i], self.in_r[i]) } else { (0.0, 0.0) };
+            let (xl, xr) = match tr.s.source {
+                _ if !tr.s.input => (0.0, 0.0),
+                None => (self.in_l[i], self.in_r[i]),
+                Some(_) => (self.own[t][0][i], self.own[t][1][i]),
+            };
             match tr.state {
                 TState::Armed => {
                     if xl.abs().max(xr.abs()) > thr {
@@ -1826,6 +1929,70 @@ mod tests {
         assert_eq!(l.tracks[0].len, 2400);
         l.control(Action::TrackLevel(0), 0);
         assert_eq!(l.tracks[0].s.level, 0.0);
+    }
+
+    /// Five inputs at 0.1, 0.2, … with the main input on the first two.
+    fn five(l: &mut Looper, n: usize) -> (Vec<f32>, Vec<f32>) {
+        let ch: Vec<Vec<f32>> = (1..=5).map(|c| vec![c as f32 * 0.1; n]).collect();
+        let ch: Vec<&[f32]> = ch.iter().map(|c| &c[..]).collect();
+        let (mut a, mut b) = (ch[0].to_vec(), ch[1].to_vec());
+        l.process_with(&mut a, &mut b, ExtClock::default(), &Inputs { channels: &ch, at: 0, main: (0, 2) });
+        (a, b)
+    }
+
+    #[test]
+    fn a_track_records_its_own_input() {
+        let mut l = looper();
+        l.cfg.quantize = Quantize::Off;
+        l.cfg.tempo_from_first_loop = false;
+        l.cfg.rec_action = RecAction::RecPlay;
+        l.tracks[1].s.source = Some(Source { first: 2, stereo: false });
+        l.tracks[2].s.source = Some(Source { first: 3, stereo: true });
+        l.tracks[3].s.source = Some(Source { first: 9, stereo: false }); // there's no input 10
+        for t in 0..4 {
+            l.action(Action::RecPlay(t));
+        }
+        // more than fits in one go: it's done in pieces
+        five(&mut l, 20000);
+        for t in 0..4 {
+            l.action(Action::RecPlay(t));
+        }
+        run(&mut l, 1, 0.0);
+        for (t, want) in [(0, (0.1, 0.2)), (1, (0.3, 0.3)), (2, (0.4, 0.5)), (3, (0.0, 0.0))] {
+            let got = l.tracks[t].sample(15000);
+            assert!((got.0 - want.0).abs() < 1e-6 && (got.1 - want.1).abs() < 1e-6, "track {}: {got:?}", t + 1);
+        }
+    }
+
+    #[test]
+    fn no_input_is_heard_twice() {
+        let mut l = looper();
+        l.cfg.monitor_input = true;
+        let mut left = |src: [Option<(usize, bool)>; N_TRACKS]| {
+            for (t, s) in src.into_iter().enumerate() {
+                l.tracks[t].s.source = s.map(|(first, stereo)| Source { first, stereo });
+            }
+            let (a, b) = five(&mut l, 64);
+            ((a[10] * 10.0).round() as i32, (b[10] * 10.0).round() as i32)
+        };
+        let n = None;
+        assert_eq!(left([n; 6]), (1, 2));
+        assert_eq!(left([Some((2, false)), Some((2, false)), n, n, n, n]), (4, 5), "main and input 3, once");
+        assert_eq!(left([Some((0, false)), n, n, n, n, n]), (1, 2), "input 1 is in the main input");
+        assert_eq!(left([Some((3, false)), Some((3, true)), n, n, n, n]), (5, 7), "input 4 is in 4+5");
+        assert_eq!(left([Some((2, false)); 6]), (3, 3), "nothing uses the main input");
+    }
+
+    #[test]
+    fn auto_rec_listens_to_the_tracks_own_input() {
+        let mut l = looper();
+        l.cfg.auto_rec = true;
+        l.cfg.auto_rec_threshold = 0.25;
+        l.tracks[1].s.source = Some(Source { first: 2, stereo: false });
+        l.action(Action::RecPlay(0));
+        l.action(Action::RecPlay(1));
+        five(&mut l, 100);
+        assert_eq!((l.tracks[0].state, l.tracks[1].state), (TState::Armed, TState::Recording));
     }
 
     #[test]

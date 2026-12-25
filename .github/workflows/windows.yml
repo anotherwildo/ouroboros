@@ -135,7 +135,15 @@ jobs:
         shell: pwsh
         env:
           GALLIUM_DRIVER: llvmpipe
-        run: packaging/windows/check-asio-app.ps1 try\Ouroboros.exe ouroboros
+        run: |
+          packaging/windows/check-asio-app.ps1 try\Ouroboros.exe ouroboros
+          # the tracks have all 16 inputs (odd ones a sine, even ones a louder saw), whatever the main one is
+          $log = "$env:APPDATA\ouroboros\log.txt"
+          $all = "Inputs: " + ((@("0\.59 1\.00") * 8) -join " ")
+          foreach ($main in "\(0, 2\)", "\(4, 1\)") {
+            if (-not (Select-String -Path $log -Pattern "$all, main $main" -Quiet)) { throw "not all the inputs, with main $main" }
+          }
+          "all 16 inputs, for the tracks"
       - name: Uninstall
         shell: pwsh
         run: |

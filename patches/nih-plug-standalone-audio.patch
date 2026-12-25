@@ -141,7 +141,7 @@ index 9fbfb441..e7d2ff57 100644
 +    }
  }
 diff --git a/src/wrapper/standalone/backend/cpal.rs b/src/wrapper/standalone/backend/cpal.rs
-index f45adb2c..332aa28d 100644
+index f45adb2c..4d7c93cb 100644
 --- a/src/wrapper/standalone/backend/cpal.rs
 +++ b/src/wrapper/standalone/backend/cpal.rs
 @@ -12,9 +12,16 @@ use rtrb::RingBuffer;
@@ -196,7 +196,7 @@ index f45adb2c..332aa28d 100644
      pub config: StreamConfig,
      pub sample_format: SampleFormat,
  }
-@@ -127,30 +145,29 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+@@ -127,30 +145,30 @@ impl<P: Plugin> Backend<P> for CpalMidir {
          // `Option`.
          std::thread::scope(|s| {
              let mut _input_stream: Option<Stream> = None;
@@ -216,6 +216,7 @@ index f45adb2c..332aa28d 100644
 +                let (feed_in, feed_out) = feed(
 +                    input.config.channels as usize,
 +                    num_input_channels,
++                    self.num_all_inputs(),
 +                    input.config.sample_rate.0 as f64,
 +                    self.output.config.sample_rate.0 as f64,
                  );
@@ -243,7 +244,7 @@ index f45adb2c..332aa28d 100644
                                  error_cb,
                                  None,
                              ),)*
-@@ -170,16 +187,19 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+@@ -170,16 +188,19 @@ impl<P: Plugin> Backend<P> for CpalMidir {
                      (SampleFormat::U64, u64),
                      (SampleFormat::F32, f32),
                      (SampleFormat::F64, f64)
@@ -273,7 +274,7 @@ index f45adb2c..332aa28d 100644
              }
  
              // The output callback can read input events from this ringbuffer
-@@ -212,6 +232,14 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+@@ -212,6 +233,14 @@ impl<P: Plugin> Backend<P> for CpalMidir {
                      }
                  });
  
@@ -288,7 +289,7 @@ index f45adb2c..332aa28d 100644
              // The output callback can also emit MIDI events. To handle these we'll need to spawn
              // our own thread. This can be simplified a lot by using the `MidiOutputConnection`
              // directly inside the audio output callback, but looking at the implementation sending
-@@ -276,32 +304,63 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+@@ -276,32 +305,63 @@ impl<P: Plugin> Backend<P> for CpalMidir {
                      }
                  });
  
@@ -372,7 +373,7 @@ index f45adb2c..332aa28d 100644
                              error_cb,
                              None,
                          ),)*
-@@ -309,28 +368,58 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+@@ -309,28 +369,58 @@ impl<P: Plugin> Backend<P> for CpalMidir {
                      }
                  }
              }
@@ -451,7 +452,7 @@ index f45adb2c..332aa28d 100644
  
              // The Midir API requires us to take things out of Options and transform between these
              // structs
-@@ -358,12 +447,78 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+@@ -358,12 +448,78 @@ impl<P: Plugin> Backend<P> for CpalMidir {
                  });
          });
      }
@@ -531,7 +532,7 @@ index f45adb2c..332aa28d 100644
          let audio_io_layout = config.audio_io_layout_or_exit::<P>();
          let host = cpal::host_from_id(cpal_host_id).context("The Audio API is unavailable")?;
  
-@@ -381,146 +536,124 @@ impl CpalMidir {
+@@ -381,146 +537,124 @@ impl CpalMidir {
              nih_log!("Use the '--midi-output' option to select a MIDI output device.")
          }
  
@@ -785,7 +786,7 @@ index f45adb2c..332aa28d 100644
          };
  
          // There's no obvious way to do sidechain inputs and additional outputs with the CPAL
-@@ -532,7 +665,8 @@ impl CpalMidir {
+@@ -532,7 +666,8 @@ impl CpalMidir {
              nih_warn!("Auxiliary outputs are not supported with this audio backend");
          }
  
@@ -795,7 +796,7 @@ index f45adb2c..332aa28d 100644
              Some(midi_input_name) => {
                  // Midir lets us preemptively ignore MIDI messages we'll never use like active
                  // sensing and timing, but for maximum flexibility with NIH-plug's SysEx parsing
-@@ -616,20 +750,170 @@ impl CpalMidir {
+@@ -616,20 +751,175 @@ impl CpalMidir {
  
          Ok(CpalMidir {
              config,
@@ -850,10 +851,14 @@ index f45adb2c..332aa28d 100644
 +            .map(NonZeroU32::get)
 +            .unwrap_or(0) as usize;
 +        let num_outputs = self.output.config.channels as usize;
-+        let setup = app::take_setup(num_inputs, num_outputs);
-+        let num_inputs = setup.inputs.min(info.inputs);
-+        let shared = Arc::new(Mutex::new(vec![Vec::new(); num_inputs]));
-+        let input = (num_inputs > 0).then(|| Input::Direct(shared.clone(), 0));
++        let (setup, main) =
++            app::take_setup_all(&info, num_inputs, self.num_all_inputs(), num_outputs);
++        let shared = Arc::new(Mutex::new(vec![Vec::new(); setup.inputs]));
++        let input = (setup.inputs > 0).then(|| Input::Direct {
++            channels: shared.clone(),
++            main,
++            at: 0,
++        });
 +        let parker = Parker::new();
 +        let mut callback = self.build_output_data_callback::<P, f32>(
 +            parker.unparker().clone(),
@@ -891,12 +896,13 @@ index f45adb2c..332aa28d 100644
 +        match driver.start(setup, Box::new(process)) {
 +            Ok(running) => {
 +                nih_log!(
-+                    "Audio: {} (ASIO, {} Hz, {} samples, {} input(s) from {})",
++                    "Audio: {} (ASIO, {} Hz, {} samples, {} input(s) from {}, {} open)",
 +                    info.name,
 +                    info.sample_rate,
 +                    running.block,
-+                    num_inputs,
-+                    setup.first_input + 1
++                    main.1,
++                    setup.first_input + main.0 + 1,
++                    setup.inputs
 +                );
 +                app::report(Some((info, running)), String::new());
 +            }
@@ -969,7 +975,7 @@ index f45adb2c..332aa28d 100644
      ) -> impl FnMut(&[T], &InputCallbackInfo) + Send + 'static
      where
          T: Sample,
-@@ -638,19 +922,7 @@ impl CpalMidir {
+@@ -638,19 +928,7 @@ impl CpalMidir {
          // this
          f32: FromSample<T>,
      {
@@ -990,7 +996,20 @@ index f45adb2c..332aa28d 100644
      }
  
      fn build_midi_input_thread<P: Plugin>(
-@@ -672,7 +944,7 @@ impl CpalMidir {
+@@ -669,10 +947,20 @@ impl CpalMidir {
+         }
+     }
+ 
++    /// How many of the device's inputs the plugin gets just as they are, in its first auxiliary
++    /// input.
++    fn num_all_inputs(&self) -> usize {
++        self.audio_io_layout
++            .aux_input_ports
++            .first()
++            .map(|channels| channels.get() as usize)
++            .unwrap_or(0)
++    }
++
      fn build_output_data_callback<P, T>(
          &self,
          unparker: Unparker,
@@ -999,7 +1018,7 @@ index f45adb2c..332aa28d 100644
          mut input_event_rb_consumer: Option<rtrb::Consumer<PluginNoteEvent<P>>>,
          mut output_event_rb_producer: Option<crossbeam::channel::Sender<MidiOutputTask<P>>>,
          mut cb: impl FnMut(
-@@ -684,7 +956,7 @@ impl CpalMidir {
+@@ -684,7 +972,7 @@ impl CpalMidir {
              ) -> bool
              + 'static
              + Send,
@@ -1008,7 +1027,20 @@ index f45adb2c..332aa28d 100644
      where
          P: Plugin,
          T: Sample + FromSample<f32>,
-@@ -755,173 +1027,170 @@ impl CpalMidir {
+@@ -706,9 +994,9 @@ impl CpalMidir {
+         // from CPAL
+         let mut main_io_storage = vec![vec![0.0f32; buffer_size]; num_output_channels];
+ 
+-        // This backend does not support auxiliary inputs and outputs, so in order to have the same
+-        // behavior as the other backends we'll provide some dummy buffers that we'll zero out every
+-        // time
++        // The first auxiliary input gets all of the device's inputs just as they are. This backend
++        // does not support other auxiliary inputs and outputs, so in order to have the same behavior
++        // as the other backends we'll provide some dummy buffers that we'll zero out every time
+         let mut aux_input_storage: Vec<Vec<Vec<f32>>> = Vec::new();
+         for channel_count in self.audio_io_layout.aux_input_ports {
+             aux_input_storage.push(vec![
+@@ -755,173 +1043,177 @@ impl CpalMidir {
  
          // Can't borrow from `self` in the callback
          let config = self.config.clone();
@@ -1062,7 +1094,14 @@ index f45adb2c..332aa28d 100644
 +                // Because of that we'll never need to reinitialize these, and the output storage is
 +                // write-only (with `BufferManager` always zeroing them out when creating the buffers).
 +                match &mut input_feed {
-+                    Some(input_feed) => input_feed.read(&mut main_io_storage, actual_sample_count),
++                    Some(input_feed) => input_feed.read(
++                        &mut main_io_storage,
++                        aux_input_storage
++                            .first_mut()
++                            .map(Vec::as_mut_slice)
++                            .unwrap_or_default(),
++                        actual_sample_count,
++                    ),
 +                    None => {
 +                        for channel in main_io_storage.iter_mut() {
 +                            channel.fill(0.0);
@@ -1321,10 +1360,10 @@ index f45adb2c..332aa28d 100644
  }
 diff --git a/src/wrapper/standalone/backend/input_feed.rs b/src/wrapper/standalone/backend/input_feed.rs
 new file mode 100644
-index 00000000..4bbcd795
+index 00000000..fb8051a3
 --- /dev/null
 +++ b/src/wrapper/standalone/backend/input_feed.rs
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,392 @@
 +//! Carries audio from an input device to the output callback when the two run on
 +//! their own: different block sizes, channel counts and sample rates, or one device
 +//! that's slightly faster than the other.
@@ -1340,9 +1379,10 @@ index 00000000..4bbcd795
 +/// The input device's end.
 +pub struct FeedIn {
 +    producer: Producer<f32>,
-+    /// The device's channels, and how many the plugin takes.
++    /// The device's channels, how many the plugin takes, and how many go to it just as they are.
 +    device_channels: usize,
-+    channels: usize,
++    main: usize,
++    all: usize,
 +    /// The largest block the device has delivered.
 +    block: Arc<AtomicUsize>,
 +}
@@ -1350,6 +1390,7 @@ index 00000000..4bbcd795
 +/// The output callback's end.
 +pub struct FeedOut {
 +    consumer: Consumer<f32>,
++    main: usize,
 +    channels: usize,
 +    block: Arc<AtomicUsize>,
 +    /// Input frames per output frame.
@@ -1364,23 +1405,28 @@ index 00000000..4bbcd795
 +    cushion: usize,
 +}
 +
++/// The plugin takes `main` channels, and then the device's first `all` ones just as they are.
 +pub fn feed(
 +    device_channels: usize,
-+    channels: usize,
++    main: usize,
++    all: usize,
 +    input_rate: f64,
 +    output_rate: f64,
 +) -> (FeedIn, FeedOut) {
++    let channels = main + all;
 +    let (producer, consumer) = RingBuffer::new(CAPACITY * channels);
 +    let block = Arc::new(AtomicUsize::new(0));
 +    (
 +        FeedIn {
 +            producer,
 +            device_channels,
-+            channels,
++            main,
++            all,
 +            block: block.clone(),
 +        },
 +        FeedOut {
 +            consumer,
++            main,
 +            channels,
 +            block,
 +            step: input_rate / output_rate,
@@ -1398,17 +1444,14 @@ index 00000000..4bbcd795
 +    pub fn push<T: Copy>(&mut self, data: &[T], convert: impl Fn(T) -> f32) {
 +        let frames = data.len() / self.device_channels;
 +        self.block.fetch_max(frames, Ordering::Relaxed);
-+        if self.producer.slots() < frames * self.channels {
++        if self.producer.slots() < frames * (self.main + self.all) {
 +            return;
 +        }
 +        for frame in data.chunks_exact(self.device_channels) {
-+            for channel in 0..self.channels {
-+                // a mono microphone is heard on both sides
-+                let source = if self.device_channels == 1 {
-+                    0
-+                } else {
-+                    channel
-+                };
++            // a mono microphone is heard on both sides
++            let mono = self.device_channels == 1;
++            let main = (0..self.main).map(|channel| if mono { 0 } else { channel });
++            for source in main.chain(0..self.all) {
 +                let sample = frame.get(source).map(|s| convert(*s)).unwrap_or(0.0);
 +                let _ = self.producer.push(sample);
 +            }
@@ -1456,21 +1499,30 @@ index 00000000..4bbcd795
 +        }
 +    }
 +
-+    /// Fill `frames` frames of the plugin's channels.
-+    pub fn read(&mut self, output: &mut [Vec<f32>], frames: usize) {
++    /// Fill `frames` frames of the plugin's channels, and of the device's own in `all`.
++    pub fn read(&mut self, output: &mut [Vec<f32>], all: &mut [Vec<f32>], frames: usize) {
 +        if !self.flowing {
-+            for channel in output.iter_mut() {
++            for channel in output.iter_mut().chain(all) {
 +                channel[..frames].fill(0.0);
 +            }
 +            return;
 +        }
++        let main = self.main;
++        let mut put = |channel: usize, i: usize, sample: f32| {
++            let out = if channel < main {
++                output.get_mut(channel)
++            } else {
++                all.get_mut(channel - main)
++            };
++            if let Some(out) = out {
++                out[i] = sample;
++            }
++        };
 +        for i in 0..frames {
 +            if self.step == 1.0 {
 +                for channel in 0..self.channels {
 +                    let sample = self.consumer.pop().unwrap_or(0.0);
-+                    if let Some(out) = output.get_mut(channel) {
-+                        out[i] = sample;
-+                    }
++                    put(channel, i, sample);
 +                }
 +            } else {
 +                self.position += self.step;
@@ -1480,17 +1532,15 @@ index 00000000..4bbcd795
 +                }
 +                let t = self.position as f32;
 +                for (channel, h) in self.history.iter().enumerate() {
-+                    if let Some(out) = output.get_mut(channel) {
-+                        // 4-point, 3rd-order Hermite
-+                        let c1 = 0.5 * (h[2] - h[0]);
-+                        let c2 = h[0] - 2.5 * h[1] + 2.0 * h[2] - 0.5 * h[3];
-+                        let c3 = 0.5 * (h[3] - h[0]) + 1.5 * (h[1] - h[2]);
-+                        out[i] = ((c3 * t + c2) * t + c1) * t + h[1];
-+                    }
++                    // 4-point, 3rd-order Hermite
++                    let c1 = 0.5 * (h[2] - h[0]);
++                    let c2 = h[0] - 2.5 * h[1] + 2.0 * h[2] - 0.5 * h[3];
++                    let c3 = 0.5 * (h[3] - h[0]) + 1.5 * (h[1] - h[2]);
++                    put(channel, i, ((c3 * t + c2) * t + c1) * t + h[1]);
 +                }
 +            }
 +        }
-+        for channel in output.iter_mut().skip(self.channels) {
++        for channel in output.iter_mut().skip(main) {
 +            channel[..frames].fill(0.0);
 +        }
 +    }
@@ -1501,31 +1551,38 @@ index 00000000..4bbcd795
 +pub enum Input {
 +    /// Another device, through the ring.
 +    Feed(FeedOut),
-+    /// The same callback (ASIO): its channels, and how far this block has been read.
-+    Direct(Arc<Mutex<Vec<Vec<f32>>>>, usize),
++    /// The same callback (ASIO).
++    Direct {
++        channels: Arc<Mutex<Vec<Vec<f32>>>>,
++        /// Which of the channels are the plugin's own: the first, and how many.
++        main: (usize, usize),
++        /// How far this block has been read.
++        at: usize,
++    },
 +}
 +
 +impl Input {
 +    pub fn prepare(&mut self, output_frames: usize) {
 +        match self {
 +            Input::Feed(feed) => feed.prepare(output_frames),
-+            Input::Direct(_, at) => *at = 0,
++            Input::Direct { at, .. } => *at = 0,
 +        }
 +    }
 +
-+    pub fn read(&mut self, output: &mut [Vec<f32>], frames: usize) {
++    pub fn read(&mut self, output: &mut [Vec<f32>], all: &mut [Vec<f32>], frames: usize) {
 +        match self {
-+            Input::Feed(feed) => feed.read(output, frames),
-+            Input::Direct(input, at) => {
-+                let input = input.lock();
-+                for (n, channel) in output.iter_mut().enumerate() {
++            Input::Feed(feed) => feed.read(output, all, frames),
++            Input::Direct { channels, main, at } => {
++                let input = channels.lock();
++                let (first, count) = *main;
++                let own = output.iter_mut().enumerate().map(|(n, channel)| {
 +                    // a mono input is heard on both sides
-+                    let source = if input.len() == 1 {
-+                        input.first()
-+                    } else {
-+                        input.get(n)
-+                    };
-+                    match source {
++                    let n = if count == 1 { 0 } else { n };
++                    ((n < count).then_some(first + n), channel)
++                });
++                let all = all.iter_mut().enumerate().map(|(n, c)| (Some(n), c));
++                for (source, channel) in own.chain(all) {
++                    match source.and_then(|n| input.get(n)) {
 +                        Some(x) => channel[..frames].copy_from_slice(&x[*at..*at + frames]),
 +                        None => channel[..frames].fill(0.0),
 +                    }
@@ -1549,7 +1606,7 @@ index 00000000..4bbcd795
 +        out_blocks: &[usize],
 +        seconds: f64,
 +    ) -> Vec<Vec<f32>> {
-+        let (mut tx, mut rx) = feed(in_ch, 2, in_rate, out_rate);
++        let (mut tx, mut rx) = feed(in_ch, 2, 0, in_rate, out_rate);
 +        let mut heard = vec![vec![], vec![]];
 +        let mut buf = vec![vec![0.0f32; 4096]; 2];
 +        let (mut n_in, mut n_out, mut k) = (0usize, 0usize, 0usize);
@@ -1568,7 +1625,7 @@ index 00000000..4bbcd795
 +            let n = out_blocks[k % out_blocks.len()];
 +            k += 1;
 +            rx.prepare(n);
-+            rx.read(&mut buf, n);
++            rx.read(&mut buf, &mut [], n);
 +            for c in 0..2 {
 +                heard[c].extend_from_slice(&buf[c][..n]);
 +            }
@@ -1628,21 +1685,21 @@ index 00000000..4bbcd795
 +
 +    #[test]
 +    fn a_faster_input_never_builds_up_delay_and_a_stalled_one_is_silent() {
-+        let (mut tx, mut rx) = feed(2, 2, 48000.0, 48000.0);
++        let (mut tx, mut rx) = feed(2, 2, 0, 48000.0, 48000.0);
 +        let mut buf = vec![vec![1.0f32; 480]; 2];
 +        rx.prepare(480);
-+        rx.read(&mut buf, 480);
++        rx.read(&mut buf, &mut [], 480);
 +        assert!(buf[0].iter().all(|s| *s == 0.0));
 +        for _ in 0..2000 {
 +            tx.push(&[0.5f32; 970], |s| s); // 485 frames in for 480 out
 +            rx.prepare(480);
-+            rx.read(&mut buf, 480);
++            rx.read(&mut buf, &mut [], 480);
 +            assert!(rx.available() < 480 * 5);
 +        }
 +        assert!(buf[0].iter().all(|s| *s == 0.5));
 +        for _ in 0..10 {
 +            rx.prepare(480);
-+            rx.read(&mut buf, 480);
++            rx.read(&mut buf, &mut [], 480);
 +        }
 +        assert!(buf[0].iter().all(|s| *s == 0.0));
 +    }
@@ -1650,17 +1707,53 @@ index 00000000..4bbcd795
 +    #[test]
 +    fn direct_input_in_smaller_blocks() {
 +        let block: Vec<f32> = (0..1000).map(|x| x as f32).collect();
-+        let mut input = Input::Direct(Arc::new(Mutex::new(vec![block.clone()])), 77);
++        let mut input = Input::Direct {
++            channels: Arc::new(Mutex::new(vec![block.clone()])),
++            main: (0, 1),
++            at: 77,
++        };
 +        input.prepare(1000);
 +        let mut heard = vec![vec![], vec![]];
 +        for n in [512, 488] {
 +            let mut out = vec![vec![-1.0; 512]; 2];
-+            input.read(&mut out, n);
++            input.read(&mut out, &mut [], n);
 +            for (h, o) in heard.iter_mut().zip(&out) {
 +                h.extend_from_slice(&o[..n]);
 +            }
 +        }
 +        assert_eq!(heard, vec![block.clone(), block]);
++    }
++
++    #[test]
++    fn all_the_channels_too() {
++        // 4 channels at 1, 2, 3, 4: the plugin's two, then the first six just as they are
++        let six = [1.0, 2.0, 3.0, 4.0, 0.0, 0.0];
++        for out_rate in [48000.0, 44100.0] {
++            let (mut tx, mut rx) = feed(4, 2, 6, 48000.0, out_rate);
++            let (mut main, mut all) = (vec![vec![-1.0f32; 64]; 2], vec![vec![-1.0f32; 64]; 6]);
++            rx.prepare(64);
++            rx.read(&mut main, &mut all, 64);
++            assert!(main.iter().chain(&all).all(|c| c[..] == [0.0; 64]));
++            for _ in 0..20 {
++                let block: Vec<f32> = (0..64 * 4).map(|i| (i % 4 + 1) as f32).collect();
++                tx.push(&block, |s| s);
++                rx.prepare(48);
++                rx.read(&mut main, &mut all, 48);
++            }
++            let near = |c: &Vec<f32>, want: f32| (c[40] - want).abs() < 1e-5;
++            assert!(near(&main[0], 1.0) && near(&main[1], 2.0));
++            assert!(all.iter().zip(six).all(|(c, want)| near(c, want)));
++        }
++        // ASIO: channel 3 alone, on both sides
++        let mut input = Input::Direct {
++            channels: Arc::new(Mutex::new((1..=4).map(|c| vec![c as f32; 64]).collect())),
++            main: (2, 1),
++            at: 0,
++        };
++        let (mut main, mut all) = (vec![vec![-1.0f32; 64]; 2], vec![vec![-1.0f32; 64]; 6]);
++        input.read(&mut main, &mut all, 64);
++        assert!(main.iter().all(|c| c[..] == [3.0; 64]));
++        assert!(all.iter().zip(six).all(|(c, want)| c[..] == [want; 64]));
 +    }
 +}
 diff --git a/src/wrapper/standalone/backend/midi_inputs.rs b/src/wrapper/standalone/backend/midi_inputs.rs
