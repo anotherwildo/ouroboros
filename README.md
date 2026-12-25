@@ -75,10 +75,14 @@ Run `Ouroboros-…-Windows-Setup.exe` from the
 installs the app and, if you leave them ticked, the CLAP and VST3 plugins. Until it's
 signed, Windows warns you: click **More info**, then **Run anyway**.
 
-- **Sound:** the app uses Windows's default input and output (Settings > System > Sound).
-  Windows adds some delay to what you play, so for playing live, use the plugin in a DAW
-  with your interface's ASIO driver, or start [JACK](https://jackaudio.org) first and the
-  app uses that.
+- **Sound:** the app uses Windows's default input and output (Settings > System > Sound),
+  which adds some delay to what you play.
+- **Playing live:** use your interface's own ASIO driver, which has the least delay. Pick it
+  in the app's **Audio** menu (it shows once an ASIO driver is installed), then the smallest
+  block size that doesn't crackle. You can change over while the app is open; your loops
+  stay, and stop playing if the new driver runs at another sample rate. For Jam, set the
+  driver to 48 kHz. The plugin in a DAW, or [JACK](https://jackaudio.org) started before the
+  app, work too.
 - **No input?** Check Settings > Privacy & security > Microphone, and *Let desktop apps
   access your microphone*. `%APPDATA%\ouroboros\log.txt` says which devices were opened.
 - **MIDI controllers** often work with one program at a time. If one says *in

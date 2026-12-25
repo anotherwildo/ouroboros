@@ -1,7 +1,7 @@
 //! The standalone app. On Linux, audio goes through JACK (PipeWire provides it
 //! on Fedora) and the footswitch, clock and LEDs through the ALSA sequencer; on
-//! macOS, through CoreAudio and CoreMIDI; on Windows, through WASAPI (or JACK, if
-//! it's running) and Windows's MIDI.
+//! macOS, through CoreAudio and CoreMIDI; on Windows, through WASAPI, an ASIO driver
+//! (or JACK, if it's running) and Windows's MIDI.
 
 // no console window behind the app
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -32,6 +32,10 @@ fn main() {
             let _ = std::fs::remove_file(&log);
             std::env::set_var("NIH_LOG", log);
         }
+    }
+    if cfg!(windows) {
+        // the ASIO driver chosen in the Audio menu
+        ouroboros_asio::app::enable(ouroboros::platform::data_home().join("ouroboros").join("audio.txt"));
     }
     nih_export_standalone_with_args::<ouroboros::Ouroboros, _>(args);
 }

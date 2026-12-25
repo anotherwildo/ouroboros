@@ -122,6 +122,20 @@ jobs:
           $p.CloseMainWindow() | Out-Null
           if (-not $p.WaitForExit(15000)) { $p.Kill(); throw "it didn't close" }
           "closed"
+      - uses: actions/checkout@v4
+        with:
+          # Steinberg's SDK, only for its sample driver to test with
+          repository: audiosdk/asio
+          ref: 496a0765b8bb9c26f764f22f9a9712a937177db2
+          path: sdk
+      - name: Build and register Steinberg's sample driver
+        shell: cmd
+        run: packaging\windows\asio-sample.cmd
+      - name: Play through ASIO, and switch while it's open
+        shell: pwsh
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: packaging/windows/check-asio-app.ps1 try\Ouroboros.exe ouroboros
       - name: Uninstall
         shell: pwsh
         run: |

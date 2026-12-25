@@ -531,6 +531,8 @@ fn tabs(ui: &mut egui::Ui, sh: &Arc<Shared>, st: &mut Ui) {
                 st.tab = t;
             }
         }
+        // in the app on Windows, with an ASIO driver installed
+        ouroboros_asio::menu::audio(ui);
     });
     ui.separator();
     egui::ScrollArea::vertical().show(ui, |ui| match st.tab {

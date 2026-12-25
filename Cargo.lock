@@ -2497,12 +2497,22 @@ dependencies = [
  "midir",
  "nih_plug",
  "nih_plug_egui",
+ "ouroboros-asio",
  "ouroboros-engine",
  "ouroboros-jam",
  "parking_lot",
  "rfd",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ouroboros-asio"
+version = "0.1.0"
+source = "git+https://github.com/anotherwildo/ouroboros-studio?branch=asio-apps#7607615ad115d42afd84b75e154319d79cf5192c"
+dependencies = [
+ "egui",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
