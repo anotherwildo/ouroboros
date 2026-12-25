@@ -7,7 +7,7 @@ index 18a3a071..32a5f219 100644
  zstd = { version = "0.12.3", optional = true }
  
 +[target.'cfg(windows)'.dependencies]
-+ouroboros-asio = { git = "https://github.com/anotherwildo/ouroboros-studio", branch = "main" }
++ouroboros-asio = { git = "https://github.com/anotherwildo/ouroboros-studio", branch = "asio-inputs" }
 +
  [dev-dependencies]
  approx = "0.5.1"
@@ -141,7 +141,7 @@ index 9fbfb441..e7d2ff57 100644
 +    }
  }
 diff --git a/src/wrapper/standalone/backend/cpal.rs b/src/wrapper/standalone/backend/cpal.rs
-index f45adb2c..2a5e43e4 100644
+index f45adb2c..332aa28d 100644
 --- a/src/wrapper/standalone/backend/cpal.rs
 +++ b/src/wrapper/standalone/backend/cpal.rs
 @@ -12,9 +12,16 @@ use rtrb::RingBuffer;
@@ -795,7 +795,7 @@ index f45adb2c..2a5e43e4 100644
              Some(midi_input_name) => {
                  // Midir lets us preemptively ignore MIDI messages we'll never use like active
                  // sensing and timing, but for maximum flexibility with NIH-plug's SysEx parsing
-@@ -616,20 +750,167 @@ impl CpalMidir {
+@@ -616,20 +750,170 @@ impl CpalMidir {
  
          Ok(CpalMidir {
              config,
@@ -850,8 +850,10 @@ index f45adb2c..2a5e43e4 100644
 +            .map(NonZeroU32::get)
 +            .unwrap_or(0) as usize;
 +        let num_outputs = self.output.config.channels as usize;
-+        let shared = Arc::new(Mutex::new(vec![Vec::new(); num_inputs.min(info.inputs)]));
-+        let input = (num_inputs.min(info.inputs) > 0).then(|| Input::Direct(shared.clone(), 0));
++        let setup = app::take_setup(num_inputs, num_outputs);
++        let num_inputs = setup.inputs.min(info.inputs);
++        let shared = Arc::new(Mutex::new(vec![Vec::new(); num_inputs]));
++        let input = (num_inputs > 0).then(|| Input::Direct(shared.clone(), 0));
 +        let parker = Parker::new();
 +        let mut callback = self.build_output_data_callback::<P, f32>(
 +            parker.unparker().clone(),
@@ -886,14 +888,15 @@ index f45adb2c..2a5e43e4 100644
 +            }
 +        };
 +
-+        let choice = app::take_choice();
-+        match driver.start(choice.block, num_inputs, num_outputs, Box::new(process)) {
++        match driver.start(setup, Box::new(process)) {
 +            Ok(running) => {
 +                nih_log!(
-+                    "Audio: {} (ASIO, {} Hz, {} samples)",
++                    "Audio: {} (ASIO, {} Hz, {} samples, {} input(s) from {})",
 +                    info.name,
 +                    info.sample_rate,
-+                    running.block
++                    running.block,
++                    num_inputs,
++                    setup.first_input + 1
 +                );
 +                app::report(Some((info, running)), String::new());
 +            }
@@ -966,7 +969,7 @@ index f45adb2c..2a5e43e4 100644
      ) -> impl FnMut(&[T], &InputCallbackInfo) + Send + 'static
      where
          T: Sample,
-@@ -638,19 +919,7 @@ impl CpalMidir {
+@@ -638,19 +922,7 @@ impl CpalMidir {
          // this
          f32: FromSample<T>,
      {
@@ -987,7 +990,7 @@ index f45adb2c..2a5e43e4 100644
      }
  
      fn build_midi_input_thread<P: Plugin>(
-@@ -672,7 +941,7 @@ impl CpalMidir {
+@@ -672,7 +944,7 @@ impl CpalMidir {
      fn build_output_data_callback<P, T>(
          &self,
          unparker: Unparker,
@@ -996,7 +999,7 @@ index f45adb2c..2a5e43e4 100644
          mut input_event_rb_consumer: Option<rtrb::Consumer<PluginNoteEvent<P>>>,
          mut output_event_rb_producer: Option<crossbeam::channel::Sender<MidiOutputTask<P>>>,
          mut cb: impl FnMut(
-@@ -684,7 +953,7 @@ impl CpalMidir {
+@@ -684,7 +956,7 @@ impl CpalMidir {
              ) -> bool
              + 'static
              + Send,
@@ -1005,7 +1008,7 @@ index f45adb2c..2a5e43e4 100644
      where
          P: Plugin,
          T: Sample + FromSample<f32>,
-@@ -755,173 +1024,170 @@ impl CpalMidir {
+@@ -755,173 +1027,170 @@ impl CpalMidir {
  
          // Can't borrow from `self` in the callback
          let config = self.config.clone();

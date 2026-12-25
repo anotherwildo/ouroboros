@@ -79,7 +79,8 @@ signed, Windows warns you: click **More info**, then **Run anyway**.
   which adds some delay to what you play.
 - **Playing live:** use your interface's own ASIO driver, which has the least delay. Pick it
   in the app's **Audio** menu (it shows once an ASIO driver is installed), then the smallest
-  block size that doesn't crackle. You can change over while the app is open; your loops
+  block size that doesn't crackle, and which of its inputs and outputs to use. You can change
+  over while the app is open; your loops
   stay, and stop playing if the new driver runs at another sample rate. For Jam, set the
   driver to 48 kHz. The plugin in a DAW, or [JACK](https://jackaudio.org) started before the
   app, work too.

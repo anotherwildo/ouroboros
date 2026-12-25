@@ -28,7 +28,7 @@ hound = "3.5"
 ouroboros-jam = { path = "jam" }
 ouroboros-engine = { path = "engine" }
 # low-delay audio on Windows: an interface's own driver, in the app
-ouroboros-asio = { git = "https://github.com/anotherwildo/ouroboros-studio", branch = "main", features = ["menu"] }
+ouroboros-asio = { git = "https://github.com/anotherwildo/ouroboros-studio", branch = "asio-inputs", features = ["menu"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

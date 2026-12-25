@@ -25,6 +25,8 @@ Set-Content $file "ASIO Sample`n0"
 Until $on 2; "and again, while it's open"
 Set-Content $file "ASIO Sample`n256"
 Until $on 3; "and with a block size"
+Set-Content $file "ASIO Sample`n0`n4`n1`n2"
+Until "input(s) from 5" 1; "and with input 5 alone (if it takes any), out of outputs 3 and 4"
 Start-Sleep 2
 Set-Content $file "ASIO Sample 48`n0"
 Until "ASIO Sample 48 (ASIO, 48000 Hz" 1; "and another driver at another sample rate"
