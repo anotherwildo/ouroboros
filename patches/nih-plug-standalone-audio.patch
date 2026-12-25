@@ -7,7 +7,7 @@ index 18a3a071..32a5f219 100644
  zstd = { version = "0.12.3", optional = true }
  
 +[target.'cfg(windows)'.dependencies]
-+ouroboros-asio = { git = "https://github.com/anotherwildo/ouroboros-studio", branch = "asio-inputs" }
++ouroboros-asio = { git = "https://github.com/anotherwildo/ouroboros-studio", branch = "main" }
 +
  [dev-dependencies]
  approx = "0.5.1"
