@@ -37,5 +37,5 @@ fn main() {
         // the ASIO driver chosen in the Audio menu
         ouroboros_asio::app::enable(ouroboros::platform::data_home().join("ouroboros").join("audio.txt"));
     }
-    nih_export_standalone_with_args::<ouroboros::Ouroboros, _>(args);
+    nih_export_standalone_with_args::<ouroboros::App, _>(args);
 }
