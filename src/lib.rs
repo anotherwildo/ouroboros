@@ -377,7 +377,7 @@ impl Plugin for Ouroboros {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, cfg: &BufferConfig, _ctx: &mut impl InitContext<Self>) -> bool {
-        self.shared.looper.lock().set_sample_rate(cfg.sample_rate as f64, cfg.max_buffer_size as usize);
+        memory::set_sample_rate(&mut self.shared.looper.lock(), cfg.sample_rate as f64, cfg.max_buffer_size as usize);
         self.shared.midi.start();
         start_worker(&self.shared);
         true

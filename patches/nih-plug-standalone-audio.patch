@@ -1,8 +1,40 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 18a3a071..32a5f219 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -117,6 +117,9 @@ vst3-sys = { git = "https://github.com/robbert-vdh/vst3-sys.git", branch = "fix/
+ # Used for the `zstd` feature
+ zstd = { version = "0.12.3", optional = true }
+ 
++[target.'cfg(windows)'.dependencies]
++ouroboros-asio = { git = "https://github.com/anotherwildo/ouroboros-studio", branch = "main" }
++
+ [dev-dependencies]
+ approx = "0.5.1"
+ 
 diff --git a/src/wrapper/standalone.rs b/src/wrapper/standalone.rs
-index 17bf84c8..79defbc3 100644
+index 17bf84c8..131ea37f 100644
 --- a/src/wrapper/standalone.rs
 +++ b/src/wrapper/standalone.rs
-@@ -83,7 +83,8 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
+@@ -73,7 +73,16 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
+ 
+     match config.backend {
+         config::BackendType::Auto => {
+-            let result = backend::Jack::new::<P>(config.clone()).map(|backend| {
++            #[cfg(windows)]
++            let skip_jack = !ouroboros_asio::app::take_choice().driver.is_empty();
++            #[cfg(not(windows))]
++            let skip_jack = false;
++            let result = if skip_jack {
++                Err(anyhow::anyhow!("An ASIO driver was chosen"))
++            } else {
++                backend::Jack::new::<P>(config.clone())
++            }
++            .map(|backend| {
+                 nih_log!("Using the JACK backend");
+                 run_wrapper::<P, _>(backend, config.clone())
+             });
+@@ -83,7 +92,8 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
                  match backend::CpalMidir::new::<P>(config.clone(), cpal::HostId::Alsa) {
                      Ok(backend) => {
                          nih_log!("Using the ALSA backend");
@@ -12,7 +44,7 @@ index 17bf84c8..79defbc3 100644
                      }
                      Err(err) => {
                          nih_error!(
-@@ -99,7 +100,8 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
+@@ -99,7 +109,8 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
                  match backend::CpalMidir::new::<P>(config.clone(), cpal::HostId::CoreAudio) {
                      Ok(backend) => {
                          nih_log!("Using the CoreAudio backend");
@@ -22,7 +54,7 @@ index 17bf84c8..79defbc3 100644
                      }
                      Err(err) => {
                          nih_error!(
-@@ -115,7 +117,8 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
+@@ -115,7 +126,8 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
                  match backend::CpalMidir::new::<P>(config.clone(), cpal::HostId::Wasapi) {
                      Ok(backend) => {
                          nih_log!("Using the WASAPI backend");
@@ -32,7 +64,7 @@ index 17bf84c8..79defbc3 100644
                      }
                      Err(err) => {
                          nih_error!(
-@@ -142,7 +145,10 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
+@@ -142,7 +154,10 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
          #[cfg(target_os = "linux")]
          config::BackendType::Alsa => {
              match backend::CpalMidir::new::<P>(config.clone(), cpal::HostId::Alsa) {
@@ -44,7 +76,7 @@ index 17bf84c8..79defbc3 100644
                  Err(err) => {
                      nih_error!("Could not initialize the ALSA backend: {:#}", err);
                      false
-@@ -152,7 +158,10 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
+@@ -152,7 +167,10 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
          #[cfg(target_os = "macos")]
          config::BackendType::CoreAudio => {
              match backend::CpalMidir::new::<P>(config.clone(), cpal::HostId::CoreAudio) {
@@ -56,7 +88,7 @@ index 17bf84c8..79defbc3 100644
                  Err(err) => {
                      nih_error!("Could not initialize the CoreAudio backend: {:#}", err);
                      false
-@@ -162,7 +171,10 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
+@@ -162,7 +180,10 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
          #[cfg(target_os = "windows")]
          config::BackendType::Wasapi => {
              match backend::CpalMidir::new::<P>(config.clone(), cpal::HostId::Wasapi) {
@@ -68,7 +100,7 @@ index 17bf84c8..79defbc3 100644
                  Err(err) => {
                      nih_error!("Could not initialize the WASAPI backend: {:#}", err);
                      false
-@@ -175,6 +187,14 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
+@@ -175,6 +196,14 @@ pub fn nih_export_standalone_with_args<P: Plugin, Args: IntoIterator<Item = Stri
      }
  }
  
@@ -84,35 +116,92 @@ index 17bf84c8..79defbc3 100644
      let wrapper = match Wrapper::<P, _>::new(backend, config) {
          Ok(wrapper) => wrapper,
 diff --git a/src/wrapper/standalone/backend.rs b/src/wrapper/standalone/backend.rs
-index 9fbfb441..777618c2 100644
+index 9fbfb441..e7d2ff57 100644
 --- a/src/wrapper/standalone/backend.rs
 +++ b/src/wrapper/standalone/backend.rs
-@@ -2,6 +2,7 @@ use crate::prelude::{AuxiliaryBuffers, PluginNoteEvent, Transport};
+@@ -2,6 +2,8 @@ use crate::prelude::{AuxiliaryBuffers, PluginNoteEvent, Transport};
  
  mod cpal;
  mod dummy;
 +mod input_feed;
++mod midi_inputs;
  mod jack;
  
  pub use self::cpal::CpalMidir;
+@@ -28,4 +30,11 @@ pub trait Backend<P: Plugin>: 'static + Send + Sync {
+             + 'static
+             + Send,
+     );
++
++    /// After [`run()`][Self::run()] returned by itself: get ready to run again, on another device or
++    /// driver, and return its sample rate. Tries until it works or `stop` returns true. `None` if
++    /// this backend is done.
++    fn restart(&mut self, _stop: &dyn Fn() -> bool) -> Option<f32> {
++        None
++    }
+ }
 diff --git a/src/wrapper/standalone/backend/cpal.rs b/src/wrapper/standalone/backend/cpal.rs
-index f45adb2c..5d6ceb3e 100644
+index f45adb2c..2a5e43e4 100644
 --- a/src/wrapper/standalone/backend/cpal.rs
 +++ b/src/wrapper/standalone/backend/cpal.rs
-@@ -15,6 +15,7 @@ use std::ptr::NonNull;
+@@ -12,9 +12,16 @@ use rtrb::RingBuffer;
+ use std::borrow::Borrow;
+ use std::num::NonZeroU32;
+ use std::ptr::NonNull;
++#[cfg(windows)]
++use std::sync::{
++    atomic::{AtomicBool, AtomicUsize, Ordering},
++    Arc,
++};
  use std::thread::ScopedJoinHandle;
  
  use super::super::config::WrapperConfig;
-+use super::input_feed::{feed, FeedIn, FeedOut};
++use super::input_feed::{feed, FeedIn, Input};
++use super::midi_inputs::AllMidiInputs;
  use super::Backend;
  use crate::midi::MidiResult;
  use crate::prelude::{
-@@ -127,30 +128,29 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+@@ -25,21 +32,32 @@ use crate::wrapper::util::buffer_management::{BufferManager, ChannelPointers};
+ 
+ const MIDI_EVENT_QUEUE_CAPACITY: usize = 2048;
+ 
+-/// Uses CPAL for audio and midir for MIDI.
++/// Uses CPAL for audio and midir for MIDI. On Windows the audio can come from an ASIO driver
++/// instead, chosen in the app's window (`ouroboros_asio::app`).
+ pub struct CpalMidir {
+     config: WrapperConfig,
++    /// What it was started with, to start again.
++    #[cfg_attr(not(windows), allow(dead_code))]
++    asked: WrapperConfig,
++    #[cfg_attr(not(windows), allow(dead_code))]
++    host_id: cpal::HostId,
++    #[cfg(windows)]
++    asio: Option<ouroboros_asio::Driver>,
+     audio_io_layout: AudioIOLayout,
+ 
+     input: Option<CpalDevice>,
+     output: CpalDevice,
+ 
+     midi_input: Mutex<Option<MidirInputDevice>>,
++    /// Listen to every MIDI input instead of just one.
++    all_midi_inputs: bool,
+     midi_output: Mutex<Option<MidirOutputDevice>>,
+ }
+ 
+ /// All data needed for a CPAL input or output stream.
+ struct CpalDevice {
+-    pub device: Device,
++    /// `None` for ASIO.
++    pub device: Option<Device>,
+     pub config: StreamConfig,
+     pub sample_format: SampleFormat,
+ }
+@@ -127,30 +145,29 @@ impl<P: Plugin> Backend<P> for CpalMidir {
          // `Option`.
          std::thread::scope(|s| {
              let mut _input_stream: Option<Stream> = None;
 -            let mut input_rb_consumer: Option<rtrb::Consumer<f32>> = None;
-+            let mut input_feed: Option<FeedOut> = None;
++            let mut input_feed: Option<Input> = None;
              if let Some(input) = &self.input {
 -                // Data is sent to the output data callback using a wait-free ring buffer
 -                let (rb_producer, rb_consumer) = RingBuffer::new(
@@ -146,14 +235,15 @@ index f45adb2c..5d6ceb3e 100644
                  macro_rules! build_input_streams {
                      ($sample_format:expr, $(($format:path, $primitive_type:ty)),*) => {
                          match $sample_format {
-                             $($format => input.device.build_input_stream(
+-                            $($format => input.device.build_input_stream(
++                            $($format => input.device.as_ref().unwrap().build_input_stream(
                                  &input.config,
 -                                self.build_input_data_callback::<$primitive_type>(input_unparker, rb_producer),
 +                                Self::build_input_data_callback::<$primitive_type>(feed_in),
                                  error_cb,
                                  None,
                              ),)*
-@@ -170,16 +170,19 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+@@ -170,16 +187,19 @@ impl<P: Plugin> Backend<P> for CpalMidir {
                      (SampleFormat::U64, u64),
                      (SampleFormat::F32, f32),
                      (SampleFormat::F64, f64)
@@ -176,32 +266,272 @@ index f45adb2c..5d6ceb3e 100644
 +                }) {
 +                    Ok(stream) => {
 +                        _input_stream = Some(stream);
-+                        input_feed = Some(feed_out);
++                        input_feed = Some(Input::Feed(feed_out));
 +                    }
 +                    Err(err) => nih_error!("Could not open the audio input: {err:#}"),
 +                }
              }
  
              // The output callback can read input events from this ringbuffer
-@@ -295,7 +298,7 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+@@ -212,6 +232,14 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+                     }
+                 });
+ 
++            let all_midi_inputs = self.all_midi_inputs.then(|| {
++                let (rb_producer, rb_consumer) = RingBuffer::new(MIDI_EVENT_QUEUE_CAPACITY);
++                midi_input_rb_consumer = Some(rb_consumer);
++                let mut handle = self.build_midi_input_thread::<P>(rb_producer);
++
++                AllMidiInputs::start(P::NAME, move |midi_data| handle(0, midi_data, &mut ()))
++            });
++
+             // The output callback can also emit MIDI events. To handle these we'll need to spawn
+             // our own thread. This can be simplified a lot by using the `MidiOutputConnection`
+             // directly inside the audio output callback, but looking at the implementation sending
+@@ -276,32 +304,63 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+                     }
+                 });
+ 
+-            // This thread needs to be blocked until audio processing ends as CPAL processes the
+-            // streams on another thread instead of blocking
+-            let parker = Parker::new();
+-            let unparker = parker.unparker().clone();
+-            let error_cb = {
+-                let unparker = unparker.clone();
+-                move |err| {
+-                    nih_error!("Error during playback: {err:#}");
+-                    unparker.clone().unpark();
++            // Set when the app closes, which the callback is told by the process function
++            #[cfg(windows)]
++            let closing = Arc::new(AtomicBool::new(false));
++            #[cfg(windows)]
++            let cb = {
++                let closing = closing.clone();
++                let mut cb = cb;
++                move |buffer: &mut Buffer,
++                      aux: &mut AuxiliaryBuffers,
++                      transport: Transport,
++                      input: &[PluginNoteEvent<P>],
++                      output: &mut Vec<PluginNoteEvent<P>>| {
++                    let go_on = cb(buffer, aux, transport, input, output);
++                    if !go_on {
++                        closing.store(true, Ordering::SeqCst);
++                    }
++                    go_on
+                 }
+             };
+ 
+-            macro_rules! build_output_streams {
++            #[cfg(windows)]
++            let asio = self.asio.take();
++            #[cfg(windows)]
++            let use_cpal = asio.is_none();
++            #[cfg(not(windows))]
++            let use_cpal = true;
++
++            if use_cpal {
++                // This thread needs to be blocked until audio processing ends as CPAL processes the
++                // streams on another thread instead of blocking
++                let parker = Parker::new();
++                let unparker = parker.unparker().clone();
++                let error_cb = {
++                    let unparker = unparker.clone();
++                    move |err| {
++                        nih_error!("Error during playback: {err:#}");
++                        unparker.clone().unpark();
++                    }
++                };
++
++                macro_rules! build_output_streams {
+                 ($sample_format:expr, $(($format:path, $primitive_type:ty)),*) => {
+                     match $sample_format {
+-                        $($format => self.output.device.build_output_stream(
++                        $($format => self.output.device.as_ref().unwrap().build_output_stream(
                              &self.output.config,
-                             self.build_output_data_callback::<P, $primitive_type>(
-                                 unparker,
+-                            self.build_output_data_callback::<P, $primitive_type>(
+-                                unparker,
 -                                input_rb_consumer,
-+                                input_feed,
-                                 midi_input_rb_consumer,
-                                 // This is a MPMC crossbeam channel instead of an rtrb ringbuffer, and we
-                                 // also need it to terminate the thread
-@@ -363,7 +366,7 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+-                                midi_input_rb_consumer,
+-                                // This is a MPMC crossbeam channel instead of an rtrb ringbuffer, and we
+-                                // also need it to terminate the thread
+-                                midi_output_rb_producer.clone(),
+-                                cb,
+-                            ),
++                            {
++                                let mut callback = self.build_output_data_callback::<P, $primitive_type>(
++                                    unparker,
++                                    input_feed,
++                                    midi_input_rb_consumer,
++                                    // This is a MPMC crossbeam channel instead of an rtrb ringbuffer, and we
++                                    // also need it to terminate the thread
++                                    midi_output_rb_producer.clone(),
++                                    cb,
++                                );
++                                move |data: &mut [$primitive_type], _: &OutputCallbackInfo| callback(data)
++                            },
+                             error_cb,
+                             None,
+                         ),)*
+@@ -309,28 +368,58 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+                     }
+                 }
+             }
+-            let output_stream = build_output_streams!(
+-                self.output.sample_format,
+-                (SampleFormat::I8, i8),
+-                (SampleFormat::I16, i16),
+-                (SampleFormat::I32, i32),
+-                (SampleFormat::I64, i64),
+-                (SampleFormat::U8, u8),
+-                (SampleFormat::U16, u16),
+-                (SampleFormat::U32, u32),
+-                (SampleFormat::U64, u64),
+-                (SampleFormat::F32, f32),
+-                (SampleFormat::F64, f64)
+-            )
+-            .expect("Fatal error creating the output stream");
++                let output_stream = build_output_streams!(
++                    self.output.sample_format,
++                    (SampleFormat::I8, i8),
++                    (SampleFormat::I16, i16),
++                    (SampleFormat::I32, i32),
++                    (SampleFormat::I64, i64),
++                    (SampleFormat::U8, u8),
++                    (SampleFormat::U16, u16),
++                    (SampleFormat::U32, u32),
++                    (SampleFormat::U64, u64),
++                    (SampleFormat::F32, f32),
++                    (SampleFormat::F64, f64)
++                )
++                .expect("Fatal error creating the output stream");
+ 
+-            // TODO: Wait a period before doing this when also reading the input
+-            output_stream
+-                .play()
+-                .expect("Fatal error trying to start the output stream");
++                // TODO: Wait a period before doing this when also reading the input
++                output_stream
++                    .play()
++                    .expect("Fatal error trying to start the output stream");
++
++                // Another driver can be chosen meanwhile
++                #[cfg(windows)]
++                let watcher = {
++                    let over = Arc::new(AtomicBool::new(false));
++                    let (over_there, unparker) = (over.clone(), parker.unparker().clone());
++                    std::thread::spawn(move || {
++                        while !over_there.load(Ordering::SeqCst) {
++                            if ouroboros_asio::app::changed() {
++                                unparker.unpark();
++                                break;
++                            }
++                            std::thread::sleep(std::time::Duration::from_millis(100));
++                        }
++                    });
++                    over
++                };
+ 
+-            // Wait for the audio thread to exit
+-            parker.park();
++                // Wait for the audio thread to exit
++                parker.park();
++                #[cfg(windows)]
++                watcher.store(true, Ordering::SeqCst);
++            } else {
++                #[cfg(windows)]
++                self.run_asio::<P>(
++                    asio.unwrap(),
++                    midi_input_rb_consumer,
++                    midi_output_rb_producer.clone(),
++                    cb,
++                    &closing,
++                );
++            }
++            drop(all_midi_inputs);
+ 
+             // The Midir API requires us to take things out of Options and transform between these
+             // structs
+@@ -358,12 +447,78 @@ impl<P: Plugin> Backend<P> for CpalMidir {
+                 });
+         });
+     }
++
++    #[cfg(windows)]
++    fn restart(&mut self, stop: &dyn Fn() -> bool) -> Option<f32> {
++        loop {
++            match Self::new::<P>(self.asked.clone(), self.host_id) {
++                Ok(backend) => {
++                    *self = backend;
++                    return Some(self.sample_rate());
++                }
++                Err(err) => ouroboros_asio::app::report(
++                    None,
++                    format!("There's no sound: {err:#}. It starts by itself when a device is connected."),
++                ),
++            }
++            // a second, or until the app closes or another driver is chosen
++            for _ in 0..10 {
++                if stop() {
++                    return None;
++                }
++                if ouroboros_asio::app::changed() {
++                    break;
++                }
++                std::thread::sleep(std::time::Duration::from_millis(100));
++            }
++        }
++    }
+ }
+ 
  impl CpalMidir {
      /// Initialize the backend with the specified host. Returns an error if this failed for whatever
      /// reason.
 -    pub fn new<P: Plugin>(config: WrapperConfig, cpal_host_id: cpal::HostId) -> Result<Self> {
 +    pub fn new<P: Plugin>(mut config: WrapperConfig, cpal_host_id: cpal::HostId) -> Result<Self> {
++        let asked = config.clone();
++        // An ASIO driver, if one was chosen; otherwise, or if it doesn't work, Windows' own audio
++        #[cfg(windows)]
++        let (asio, asio_problem) = {
++            let choice = ouroboros_asio::app::take_choice();
++            if choice.driver.is_empty() {
++                (None, String::new())
++            } else {
++                match ouroboros_asio::Driver::open(&choice.driver) {
++                    Ok(driver) => (Some(driver), String::new()),
++                    Err(err) => (
++                        None,
++                        format!(
++                            "Couldn't use {}: {err}. Using Windows audio. Click it again to retry.",
++                            choice.driver
++                        ),
++                    ),
++                }
++            }
++        };
++        #[cfg(windows)]
++        {
++            if !asio_problem.is_empty() {
++                nih_error!("{asio_problem}");
++            }
++            ouroboros_asio::app::report(None, asio_problem);
++        }
++        #[cfg(windows)]
++        let asio_output = asio.as_ref().map(|driver| CpalDevice {
++            device: None,
++            config: StreamConfig {
++                channels: driver.info.outputs.min(2) as u16,
++                sample_rate: cpal::SampleRate(driver.info.sample_rate as u32),
++                buffer_size: cpal::BufferSize::Default,
++            },
++            sample_format: SampleFormat::F32,
++        });
++        #[cfg(not(windows))]
++        let asio_output: Option<CpalDevice> = None;
++
          let audio_io_layout = config.audio_io_layout_or_exit::<P>();
          let host = cpal::host_from_id(cpal_host_id).context("The Audio API is unavailable")?;
  
-@@ -381,13 +384,19 @@ impl CpalMidir {
+@@ -381,146 +536,124 @@ impl CpalMidir {
              nih_log!("Use the '--midi-output' option to select a MIDI output device.")
          }
  
@@ -212,23 +542,61 @@ index f45adb2c..5d6ceb3e 100644
 -            .map(|name| -> Result<Device> {
 -                let device = host
 -                    .input_devices()
-+        // No input device is connected unless requested by the user (or by the app, with "default")
-+        // to avoid feedback loops
-+        let input_device = match config.input_device.as_deref() {
-+            None => None,
-+            Some("default") => {
-+                let device = host.default_input_device();
-+                if device.is_none() {
-+                    nih_warn!("There's no audio input device");
+-                    .context("No audio input devices available")?
+-                    // `.name()` returns a `Result` with a non-Eq error type so you can't compare this
+-                    // directly
++        let (input, output) = if let Some(output) = asio_output {
++            config.sample_rate = output.config.sample_rate.0 as f32;
++            (None, output)
++        } else {
++            // No input device is connected unless requested by the user (or by the app, with "default")
++            // to avoid feedback loops
++            let input_device = match config.input_device.as_deref() {
++                None => None,
++                Some("default") => {
++                    let device = host.default_input_device();
++                    if device.is_none() {
++                        nih_warn!("There's no audio input device");
++                    }
++                    device
 +                }
-+                device
-+            }
-+            Some(name) => Some(
-+                host.input_devices()
-                     .context("No audio input devices available")?
-                     // `.name()` returns a `Result` with a non-Eq error type so you can't compare this
-                     // directly
-@@ -403,11 +412,9 @@ impl CpalMidir {
++                Some(name) => Some(
++                    host.input_devices()
++                        .context("No audio input devices available")?
++                        // `.name()` returns a `Result` with a non-Eq error type so you can't compare this
++                        // directly
++                        .find(|d| d.name().as_deref().map(|n| n == name).unwrap_or(false))
++                        .with_context(|| {
++                            // This is a bit awkward, but instead of adding a dedicated option we'll just
++                            // list all of the available devices in the error message when the chosen device
++                            // does not exist
++                            let mut message =
++                                format!("Unknown input device '{name}'. Available devices are:");
++                            for device_name in host.input_devices().unwrap().flat_map(|d| d.name())
++                            {
++                                message.push_str(&format!("\n{device_name}"))
++                            }
++
++                            message
++                        })?,
++                ),
++            };
++
++            let output_device = match config.output_device.as_ref() {
++                Some(name) => host
++                    .output_devices()
++                    .context("No audio output devices available")?
+                     .find(|d| d.name().as_deref().map(|n| n == name).unwrap_or(false))
+                     .with_context(|| {
+-                        // This is a bit awkward, but instead of adding a dedicated option we'll just
+-                        // list all of the available devices in the error message when the chosen device
+-                        // does not exist
+                         let mut message =
+-                            format!("Unknown input device '{name}'. Available devices are:");
+-                        for device_name in host.input_devices().unwrap().flat_map(|d| d.name()) {
++                            format!("Unknown output device '{name}'. Available devices are:");
++                        for device_name in host.output_devices().unwrap().flat_map(|d| d.name()) {
+                             message.push_str(&format!("\n{device_name}"))
                          }
  
                          message
@@ -237,16 +605,26 @@ index f45adb2c..5d6ceb3e 100644
 -                Ok(device)
 -            })
 -            .transpose()?;
-+                    })?,
-+            ),
-+        };
- 
-         let output_device = match config.output_device.as_ref() {
-             Some(name) => host
-@@ -428,100 +435,66 @@ impl CpalMidir {
-                 .context("No default audio output device available")?,
-         };
- 
+-
+-        let output_device = match config.output_device.as_ref() {
+-            Some(name) => host
+-                .output_devices()
+-                .context("No audio output devices available")?
+-                .find(|d| d.name().as_deref().map(|n| n == name).unwrap_or(false))
+-                .with_context(|| {
+-                    let mut message =
+-                        format!("Unknown output device '{name}'. Available devices are:");
+-                    for device_name in host.output_devices().unwrap().flat_map(|d| d.name()) {
+-                        message.push_str(&format!("\n{device_name}"))
+-                    }
+-
+-                    message
+-                })?,
+-            None => host
+-                .default_output_device()
+-                .context("No default audio output device available")?,
+-        };
+-
 -        let requested_sample_rate = cpal::SampleRate(config.sample_rate as u32);
 -        let requested_buffer_size = cpal::BufferSize::Fixed(config.period_size);
 -        let num_input_channels = audio_io_layout
@@ -289,7 +667,12 @@ index f45adb2c..5d6ceb3e 100644
 -                    buffer_size: requested_buffer_size,
 -                };
 -                let input_sample_format = input_config_range.sample_format();
--
++                    })?,
++                None => host
++                    .default_output_device()
++                    .context("No default audio output device available")?,
++            };
+ 
 -                Ok(CpalDevice {
 -                    device,
 -                    config: input_config,
@@ -297,20 +680,42 @@ index f45adb2c..5d6ceb3e 100644
 -                })
 -            })
 -            .transpose()?;
--
++            // The device's own settings always work, whatever its sample rate and number of channels.
++            // The requested sample rate is used if the device can do that too.
++            let output = {
++                let default = output_device
++                    .default_output_config()
++                    .context("Could not get the audio output's settings")?;
++                let configs = output_device
++                    .supported_output_configs()
++                    .context("Could not get supported audio output configurations")?;
++                Self::pick_config(
++                    default,
++                    configs,
++                    config.sample_rate as u32,
++                    config.period_size,
++                )
++            };
++            nih_log!(
++                "Audio output: {} ({} Hz, {} channels)",
++                output_device.name().unwrap_or_default(),
++                output.1.sample_rate.0,
++                output.1.channels
++            );
++            config.sample_rate = output.1.sample_rate.0 as f32;
++            let output = CpalDevice {
++                device: Some(output_device),
++                sample_format: output.0,
++                config: output.1,
++            };
+ 
 -        let num_output_channels = audio_io_layout
 -            .main_output_channels
 -            .map(NonZeroU32::get)
 -            .unwrap_or_default() as usize;
-+        // The device's own settings always work, whatever its sample rate and number of channels.
-+        // The requested sample rate is used if the device can do that too.
-         let output = {
+-        let output = {
 -            let output_configs: Vec<_> = output_device
-+            let default = output_device
-+                .default_output_config()
-+                .context("Could not get the audio output's settings")?;
-+            let configs = output_device
-                 .supported_output_configs()
+-                .supported_output_configs()
 -                .context("Could not get supported audio output configurations")?
 -                .filter(|c| match c.buffer_size() {
 -                    cpal::SupportedBufferSize::Range { min, max } => {
@@ -318,7 +723,31 @@ index f45adb2c..5d6ceb3e 100644
 -                            && (c.min_sample_rate()..=c.max_sample_rate())
 -                                .contains(&requested_sample_rate)
 -                            && (min..=max).contains(&&config.period_size)
--                    }
++            let input = input_device.and_then(|device| {
++                let configs = device
++                    .default_input_config()
++                    .map_err(anyhow::Error::from)
++                    .and_then(|default| Ok((default, device.supported_input_configs()?)));
++                match configs {
++                    Ok((default, configs)) => {
++                        let (sample_format, stream_config) = Self::pick_config(
++                            default,
++                            configs,
++                            config.sample_rate as u32,
++                            config.period_size,
++                        );
++                        nih_log!(
++                            "Audio input: {} ({} Hz, {} channels)",
++                            device.name().unwrap_or_default(),
++                            stream_config.sample_rate.0,
++                            stream_config.channels
++                        );
++                        Some(CpalDevice {
++                            device: Some(device),
++                            sample_format,
++                            config: stream_config,
++                        })
+                     }
 -                    cpal::SupportedBufferSize::Unknown => false,
 -                })
 -                .collect();
@@ -340,73 +769,160 @@ index f45adb2c..5d6ceb3e 100644
 -                buffer_size: requested_buffer_size,
 -            };
 -            let output_sample_format = output_config_range.sample_format();
-+                .context("Could not get supported audio output configurations")?;
-+            Self::pick_config(
-+                default,
-+                configs,
-+                config.sample_rate as u32,
-+                config.period_size,
-+            )
-+        };
-+        nih_log!(
-+            "Audio output: {} ({} Hz, {} channels)",
-+            output_device.name().unwrap_or_default(),
-+            output.1.sample_rate.0,
-+            output.1.channels
-+        );
-+        config.sample_rate = output.1.sample_rate.0 as f32;
-+        let output = CpalDevice {
-+            device: output_device,
-+            sample_format: output.0,
-+            config: output.1,
-+        };
++                    Err(err) => {
++                        nih_error!("Could not use the audio input: {err:#}");
++                        None
++                    }
++                }
++            });
  
 -            CpalDevice {
 -                device: output_device,
 -                config: output_config,
 -                sample_format: output_sample_format,
-+        let input = input_device.and_then(|device| {
-+            let configs = device
-+                .default_input_config()
-+                .map_err(anyhow::Error::from)
-+                .and_then(|default| Ok((default, device.supported_input_configs()?)));
-+            match configs {
-+                Ok((default, configs)) => {
-+                    let (sample_format, stream_config) = Self::pick_config(
-+                        default,
-+                        configs,
-+                        config.sample_rate as u32,
-+                        config.period_size,
-+                    );
-+                    nih_log!(
-+                        "Audio input: {} ({} Hz, {} channels)",
-+                        device.name().unwrap_or_default(),
-+                        stream_config.sample_rate.0,
-+                        stream_config.channels
-+                    );
-+                    Some(CpalDevice {
-+                        device,
-+                        sample_format,
-+                        config: stream_config,
-+                    })
-+                }
-+                Err(err) => {
-+                    nih_error!("Could not use the audio input: {err:#}");
-+                    None
-+                }
-             }
--        };
-+        });
+-            }
++            (input, output)
+         };
  
          // There's no obvious way to do sidechain inputs and additional outputs with the CPAL
-         // backends like there is with JACK. So we'll just provide empty buffers instead.
-@@ -626,10 +599,49 @@ impl CpalMidir {
+@@ -532,7 +665,8 @@ impl CpalMidir {
+             nih_warn!("Auxiliary outputs are not supported with this audio backend");
+         }
+ 
+-        let midi_input = match &config.midi_input {
++        let all_midi_inputs = config.midi_input.as_deref() == Some("all");
++        let midi_input = match config.midi_input.as_ref().filter(|_| !all_midi_inputs) {
+             Some(midi_input_name) => {
+                 // Midir lets us preemptively ignore MIDI messages we'll never use like active
+                 // sensing and timing, but for maximum flexibility with NIH-plug's SysEx parsing
+@@ -616,20 +750,167 @@ impl CpalMidir {
+ 
+         Ok(CpalMidir {
+             config,
++            asked,
++            host_id: cpal_host_id,
++            #[cfg(windows)]
++            asio,
+             audio_io_layout,
+ 
+             input,
+             output,
+ 
+             midi_input: Mutex::new(midi_input),
++            all_midi_inputs,
+             midi_output: Mutex::new(midi_output),
          })
      }
  
+-    fn build_input_data_callback<T>(
 +    /// The sample rate the plugin will run at.
 +    pub fn sample_rate(&self) -> f32 {
 +        self.config.sample_rate
++    }
++
++    /// Run the ASIO driver until the app closes, another driver is chosen, or this one goes away or
++    /// has to be opened again.
++    #[cfg(windows)]
++    fn run_asio<P: Plugin>(
+         &self,
+-        input_unparker: Unparker,
+-        mut input_rb_producer: rtrb::Producer<f32>,
++        mut driver: ouroboros_asio::Driver,
++        midi_input: Option<rtrb::Consumer<PluginNoteEvent<P>>>,
++        midi_output: Option<crossbeam::channel::Sender<MidiOutputTask<P>>>,
++        cb: impl FnMut(
++                &mut Buffer,
++                &mut AuxiliaryBuffers,
++                Transport,
++                &[PluginNoteEvent<P>],
++                &mut Vec<PluginNoteEvent<P>>,
++            ) -> bool
++            + 'static
++            + Send,
++        closing: &AtomicBool,
++    ) {
++        use ouroboros_asio::app;
++
++        let info = driver.info.clone();
++        let num_inputs = self
++            .audio_io_layout
++            .main_input_channels
++            .map(NonZeroU32::get)
++            .unwrap_or(0) as usize;
++        let num_outputs = self.output.config.channels as usize;
++        let shared = Arc::new(Mutex::new(vec![Vec::new(); num_inputs.min(info.inputs)]));
++        let input = (num_inputs.min(info.inputs) > 0).then(|| Input::Direct(shared.clone(), 0));
++        let parker = Parker::new();
++        let mut callback = self.build_output_data_callback::<P, f32>(
++            parker.unparker().clone(),
++            input,
++            midi_input,
++            midi_output,
++            cb,
++        );
++        let blocks = Arc::new(AtomicUsize::new(0));
++        let alive = blocks.clone();
++        // the most a driver can ask for, so nothing is allocated while playing
++        let mut interleaved = Vec::with_capacity(8192 * num_outputs);
++        for channel in shared.lock().iter_mut() {
++            channel.reserve(8192);
++        }
++        let process = move |inputs: &[Vec<f32>], outputs: &mut [Vec<f32>], frames: usize| {
++            alive.fetch_add(1, Ordering::Relaxed);
++            for (channel, x) in shared.lock().iter_mut().zip(inputs) {
++                channel.clear();
++                channel.extend_from_slice(x);
++            }
++            interleaved.clear();
++            interleaved.resize(frames * num_outputs, 0.0);
++            callback(&mut interleaved);
++            for (n, channel) in outputs.iter_mut().enumerate() {
++                for (x, frame) in channel
++                    .iter_mut()
++                    .zip(interleaved.chunks_exact(num_outputs))
++                {
++                    *x = frame[n];
++                }
++            }
++        };
++
++        let choice = app::take_choice();
++        match driver.start(choice.block, num_inputs, num_outputs, Box::new(process)) {
++            Ok(running) => {
++                nih_log!(
++                    "Audio: {} (ASIO, {} Hz, {} samples)",
++                    info.name,
++                    info.sample_rate,
++                    running.block
++                );
++                app::report(Some((info, running)), String::new());
++            }
++            Err(err) => {
++                let problem = format!("Couldn't start {}: {err}. Using Windows audio.", info.name);
++                nih_error!("{problem}");
++                // back to Windows' audio, or it would go round and round
++                app::choose(app::Choice::default());
++                drop(driver);
++                app::report(None, problem);
++                return;
++            }
++        }
++
++        let (mut last, mut quiet) = (0, 0);
++        while !closing.load(Ordering::SeqCst) && !app::changed() && !driver.needs_restart() {
++            std::thread::sleep(std::time::Duration::from_millis(50));
++            if app::take_settings() {
++                driver.settings();
++            }
++            // unplugged, the driver just stops calling
++            let now = blocks.load(Ordering::Relaxed);
++            quiet = if now == last { quiet + 1 } else { 0 };
++            last = now;
++            if quiet > 80 {
++                nih_error!("{} stopped", driver.info.name);
++                break;
++            }
++        }
 +    }
 +
 +    /// The device's default settings, at the wanted sample rate if it supports that.
@@ -445,15 +961,12 @@ index f45adb2c..5d6ceb3e 100644
 +        (sample_format, config)
 +    }
 +
-     fn build_input_data_callback<T>(
--        &self,
--        input_unparker: Unparker,
--        mut input_rb_producer: rtrb::Producer<f32>,
++    fn build_input_data_callback<T>(
 +        mut feed: FeedIn,
      ) -> impl FnMut(&[T], &InputCallbackInfo) + Send + 'static
      where
          T: Sample,
-@@ -638,19 +650,7 @@ impl CpalMidir {
+@@ -638,19 +919,7 @@ impl CpalMidir {
          // this
          f32: FromSample<T>,
      {
@@ -474,16 +987,25 @@ index f45adb2c..5d6ceb3e 100644
      }
  
      fn build_midi_input_thread<P: Plugin>(
-@@ -672,7 +672,7 @@ impl CpalMidir {
+@@ -672,7 +941,7 @@ impl CpalMidir {
      fn build_output_data_callback<P, T>(
          &self,
          unparker: Unparker,
 -        mut input_rb_consumer: Option<rtrb::Consumer<f32>>,
-+        mut input_feed: Option<FeedOut>,
++        mut input_feed: Option<Input>,
          mut input_event_rb_consumer: Option<rtrb::Consumer<PluginNoteEvent<P>>>,
          mut output_event_rb_producer: Option<crossbeam::channel::Sender<MidiOutputTask<P>>>,
          mut cb: impl FnMut(
-@@ -755,173 +755,170 @@ impl CpalMidir {
+@@ -684,7 +953,7 @@ impl CpalMidir {
+             ) -> bool
+             + 'static
+             + Send,
+-    ) -> impl FnMut(&mut [T], &OutputCallbackInfo) + Send + 'static
++    ) -> impl FnMut(&mut [T]) + Send + 'static
+     where
+         P: Plugin,
+         T: Sample + FromSample<f32>,
+@@ -755,173 +1024,170 @@ impl CpalMidir {
  
          // Can't borrow from `self` in the callback
          let config = self.config.clone();
@@ -515,7 +1037,7 @@ index f45adb2c..5d6ceb3e 100644
 -                                    break;
 -                                }
 -                            }
-+        move |data: &mut [T], _info| {
++        move |data: &mut [T]| {
 +            if let Some(input_feed) = &mut input_feed {
 +                input_feed.prepare(data.len() / device_channels);
 +            }
@@ -796,14 +1318,15 @@ index f45adb2c..5d6ceb3e 100644
  }
 diff --git a/src/wrapper/standalone/backend/input_feed.rs b/src/wrapper/standalone/backend/input_feed.rs
 new file mode 100644
-index 00000000..f21de8b0
+index 00000000..4bbcd795
 --- /dev/null
 +++ b/src/wrapper/standalone/backend/input_feed.rs
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,338 @@
 +//! Carries audio from an input device to the output callback when the two run on
 +//! their own: different block sizes, channel counts and sample rates, or one device
 +//! that's slightly faster than the other.
 +
++use parking_lot::Mutex;
 +use rtrb::{Consumer, Producer, RingBuffer};
 +use std::sync::atomic::{AtomicUsize, Ordering};
 +use std::sync::Arc;
@@ -970,6 +1493,46 @@ index 00000000..f21de8b0
 +    }
 +}
 +
++/// Where the output callback gets its input.
++#[cfg_attr(not(windows), allow(dead_code))]
++pub enum Input {
++    /// Another device, through the ring.
++    Feed(FeedOut),
++    /// The same callback (ASIO): its channels, and how far this block has been read.
++    Direct(Arc<Mutex<Vec<Vec<f32>>>>, usize),
++}
++
++impl Input {
++    pub fn prepare(&mut self, output_frames: usize) {
++        match self {
++            Input::Feed(feed) => feed.prepare(output_frames),
++            Input::Direct(_, at) => *at = 0,
++        }
++    }
++
++    pub fn read(&mut self, output: &mut [Vec<f32>], frames: usize) {
++        match self {
++            Input::Feed(feed) => feed.read(output, frames),
++            Input::Direct(input, at) => {
++                let input = input.lock();
++                for (n, channel) in output.iter_mut().enumerate() {
++                    // a mono input is heard on both sides
++                    let source = if input.len() == 1 {
++                        input.first()
++                    } else {
++                        input.get(n)
++                    };
++                    match source {
++                        Some(x) => channel[..frames].copy_from_slice(&x[*at..*at + frames]),
++                        None => channel[..frames].fill(0.0),
++                    }
++                }
++                *at += frames;
++            }
++        }
++    }
++}
++
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
@@ -1080,4 +1643,533 @@ index 00000000..f21de8b0
 +        }
 +        assert!(buf[0].iter().all(|s| *s == 0.0));
 +    }
++
++    #[test]
++    fn direct_input_in_smaller_blocks() {
++        let block: Vec<f32> = (0..1000).map(|x| x as f32).collect();
++        let mut input = Input::Direct(Arc::new(Mutex::new(vec![block.clone()])), 77);
++        input.prepare(1000);
++        let mut heard = vec![vec![], vec![]];
++        for n in [512, 488] {
++            let mut out = vec![vec![-1.0; 512]; 2];
++            input.read(&mut out, n);
++            for (h, o) in heard.iter_mut().zip(&out) {
++                h.extend_from_slice(&o[..n]);
++            }
++        }
++        assert_eq!(heard, vec![block.clone(), block]);
++    }
 +}
+diff --git a/src/wrapper/standalone/backend/midi_inputs.rs b/src/wrapper/standalone/backend/midi_inputs.rs
+new file mode 100644
+index 00000000..607a9567
+--- /dev/null
++++ b/src/wrapper/standalone/backend/midi_inputs.rs
+@@ -0,0 +1,197 @@
++//! `--midi-input all`: listens to every MIDI input, including devices plugged in later.
++
++use midir::{MidiInput, MidiInputConnection};
++use parking_lot::Mutex;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::Arc;
++use std::thread::JoinHandle;
++use std::time::{Duration, Instant};
++
++const SCAN_EVERY: Duration = Duration::from_secs(1);
++
++/// A port's name, and which one it is among ports with the same name.
++type PortId = (String, usize);
++
++/// Open connections to all MIDI inputs. They're closed when this is dropped.
++pub struct AllMidiInputs {
++    stop: Arc<AtomicBool>,
++    thread: Option<JoinHandle<()>>,
++}
++
++impl AllMidiInputs {
++    /// `on_message` gets every message from every input, one at a time.
++    pub fn start(client: &'static str, on_message: impl FnMut(&[u8]) + Send + 'static) -> Self {
++        let stop = Arc::new(AtomicBool::new(false));
++        let on_message = Arc::new(Mutex::new(on_message));
++        let thread = {
++            let stop = stop.clone();
++            std::thread::spawn(move || {
++                let mut open: Vec<(PortId, MidiInputConnection<()>)> = Vec::new();
++                // Windows often lets only one program use a device. Those are tried again at every
++                // scan, but only mentioned once.
++                let mut busy: Vec<PortId> = Vec::new();
++                while !stop.load(Ordering::Relaxed) {
++                    let found = scan(client);
++                    open.retain(|(id, _)| {
++                        let there = found.contains(id);
++                        if !there {
++                            nih_log!("MIDI input unplugged: {}", id.0);
++                        }
++                        there
++                    });
++                    busy.retain(|id| found.contains(id));
++                    for id in found {
++                        if open.iter().any(|(o, _)| *o == id) {
++                            continue;
++                        }
++                        let on_message = on_message.clone();
++                        match connect(client, &id, move |message| (on_message.lock())(message)) {
++                            Ok(connection) => {
++                                nih_log!("MIDI input: {}", id.0);
++                                busy.retain(|b| *b != id);
++                                open.push((id, connection));
++                            }
++                            Err(err) if !busy.contains(&id) => {
++                                nih_warn!("Could not open the MIDI input {}: {err}", id.0);
++                                busy.push(id);
++                            }
++                            Err(_) => (),
++                        }
++                    }
++                    wait(&stop);
++                }
++            })
++        };
++
++        AllMidiInputs {
++            stop,
++            thread: Some(thread),
++        }
++    }
++}
++
++impl Drop for AllMidiInputs {
++    fn drop(&mut self) {
++        self.stop.store(true, Ordering::Relaxed);
++        if let Some(thread) = self.thread.take() {
++            let _ = thread.join();
++        }
++    }
++}
++
++fn wait(stop: &AtomicBool) {
++    let until = Instant::now() + SCAN_EVERY;
++    while Instant::now() < until && !stop.load(Ordering::Relaxed) {
++        // CoreMIDI only updates a program's list of devices while the run loop of the thread that
++        // used CoreMIDI first is running, and that's this one
++        #[cfg(target_os = "macos")]
++        core_foundation::runloop::CFRunLoop::run_in_mode(
++            unsafe { core_foundation::runloop::kCFRunLoopDefaultMode },
++            Duration::from_millis(50),
++            false,
++        );
++        std::thread::sleep(Duration::from_millis(50));
++    }
++}
++
++fn with_ids(names: impl Iterator<Item = String>) -> Vec<PortId> {
++    let mut ids: Vec<PortId> = Vec::new();
++    for name in names {
++        let nth = ids.iter().filter(|(n, _)| *n == name).count();
++        ids.push((name, nth));
++    }
++    ids
++}
++
++fn scan(client: &str) -> Vec<PortId> {
++    let Ok(input) = MidiInput::new(client) else {
++        return Vec::new();
++    };
++    with_ids(input.ports().iter().filter_map(|p| input.port_name(p).ok()))
++}
++
++fn connect(
++    client: &str,
++    id: &PortId,
++    mut on_message: impl FnMut(&[u8]) + Send + 'static,
++) -> Result<MidiInputConnection<()>, String> {
++    let input = MidiInput::new(client).map_err(|err| err.to_string())?;
++    let port = input
++        .ports()
++        .into_iter()
++        .filter(|p| input.port_name(p).ok().as_deref() == Some(id.0.as_str()))
++        .nth(id.1)
++        .ok_or("it's gone")?;
++    input
++        .connect(
++            &port,
++            "MIDI input",
++            move |_time, message, _data| on_message(message),
++            (),
++        )
++        .map_err(|err| err.to_string())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn same_names_stay_apart() {
++        let ids = with_ids(["Keys", "Pads", "Keys"].into_iter().map(String::from));
++        assert_eq!(
++            ids,
++            [("Keys".into(), 0), ("Pads".into(), 0), ("Keys".into(), 1)]
++        );
++    }
++
++    #[test]
++    fn starts_and_stops() {
++        let inputs = AllMidiInputs::start("nih-plug test", |_| ());
++        std::thread::sleep(Duration::from_millis(1500));
++        drop(inputs);
++    }
++
++    /// Not a test: the keyboard for the next one, in a program of its own.
++    #[cfg(target_os = "macos")]
++    #[test]
++    #[ignore]
++    fn keyboard() {
++        use midir::os::unix::VirtualOutput;
++        let Ok(note) = std::env::var("TEST_KEYBOARD_NOTE") else {
++            return;
++        };
++        let note = note.parse().unwrap();
++        let mut keyboard = midir::MidiOutput::new("Test keyboard")
++            .unwrap()
++            .create_virtual(&format!("Test keyboard {note}"))
++            .unwrap();
++        for _ in 0..80 {
++            keyboard.send(&[0x90, note, 100]).unwrap();
++            std::thread::sleep(Duration::from_millis(50));
++        }
++    }
++
++    /// Two keyboards, the second one plugged in later and the first one unplugged by then.
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn hears_keyboards_plugged_in_later() {
++        let heard = Arc::new(Mutex::new(Vec::<u8>::new()));
++        let inputs = {
++            let heard = heard.clone();
++            AllMidiInputs::start("nih-plug test", move |m| heard.lock().push(m[1]))
++        };
++        std::thread::sleep(Duration::from_secs(2));
++        for note in [60, 72] {
++            let mut keyboard = std::process::Command::new(std::env::current_exe().unwrap())
++                .args(["midi_inputs::tests::keyboard", "--ignored"])
++                .env("TEST_KEYBOARD_NOTE", note.to_string())
++                .spawn()
++                .unwrap();
++            assert!(keyboard.wait().unwrap().success());
++            assert!(heard.lock().contains(&note), "didn't hear {note}");
++            std::thread::sleep(Duration::from_secs(2));
++        }
++        drop(inputs);
++    }
++}
+diff --git a/src/wrapper/standalone/config.rs b/src/wrapper/standalone/config.rs
+index 2c163271..ee2e693f 100644
+--- a/src/wrapper/standalone/config.rs
++++ b/src/wrapper/standalone/config.rs
+@@ -45,7 +45,8 @@ pub struct WrapperConfig {
+     pub output_device: Option<String>,
+     /// The input MIDI device for the ALSA, CoreAudio, and WASAPI backends.
+     ///
+-    /// Specifying an empty string or other invalid value will list all available MIDI inputs.
++    /// "all" listens to every MIDI input, including devices plugged in later. Specifying an empty
++    /// string or other invalid value will list all available MIDI inputs.
+     #[clap(value_parser, long)]
+     pub midi_input: Option<String>,
+     /// The output output device for the ALSA, CoreAudio, and WASAPI backends.
+diff --git a/src/wrapper/standalone/wrapper.rs b/src/wrapper/standalone/wrapper.rs
+index 43476cc1..e7f9636f 100644
+--- a/src/wrapper/standalone/wrapper.rs
++++ b/src/wrapper/standalone/wrapper.rs
+@@ -10,13 +10,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+ use std::sync::Arc;
+ use std::thread;
+ 
+-use super::backend::Backend;
++use super::backend::{Backend, Buffer};
+ use super::config::WrapperConfig;
+ use super::context::{WrapperGuiContext, WrapperInitContext, WrapperProcessContext};
+ use crate::event_loop::{EventLoop, MainThreadExecutor, OsEventLoop};
+ use crate::prelude::{
+-    AsyncExecutor, AudioIOLayout, BufferConfig, Editor, ParamFlags, ParamPtr, Params,
+-    ParentWindowHandle, Plugin, PluginNoteEvent, ProcessMode, ProcessStatus, TaskExecutor,
++    AsyncExecutor, AudioIOLayout, AuxiliaryBuffers, BufferConfig, Editor, ParamFlags, ParamPtr,
++    Params, ParentWindowHandle, Plugin, PluginNoteEvent, ProcessMode, ProcessStatus, TaskExecutor,
+     Transport,
+ };
+ use crate::util::permit_alloc;
+@@ -66,7 +66,8 @@ pub struct Wrapper<P: Plugin, B: Backend<P>> {
+ 
+     /// The bus and buffer configurations are static for the standalone target.
+     audio_io_layout: AudioIOLayout,
+-    buffer_config: BufferConfig,
++    /// Changes when the backend starts again on a device with another sample rate.
++    buffer_config: Mutex<BufferConfig>,
+ 
+     /// Parameter changes that have been output by the GUI that have not yet been set in the plugin.
+     /// This queue will be flushed at the end of every processing cycle, just like in the plugin
+@@ -240,13 +241,13 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
+                 .collect(),
+ 
+             audio_io_layout,
+-            buffer_config: BufferConfig {
++            buffer_config: Mutex::new(BufferConfig {
+                 sample_rate: config.sample_rate,
+                 min_buffer_size: None,
+                 max_buffer_size: config.period_size,
+                 // TODO: Detect JACK freewheeling and report it here
+                 process_mode: ProcessMode::Realtime,
+-            },
++            }),
+             config,
+ 
+             unprocessed_param_changes: ArrayQueue::new(EVENT_QUEUE_CAPACITY),
+@@ -282,16 +283,17 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
+             })
+             .map(|editor| Arc::new(Mutex::new(editor)));
+ 
++        let buffer_config = *wrapper.buffer_config.lock();
+         // Before initializing the plugin, make sure all smoothers are set the the default values
+         for param in wrapper.param_id_to_ptr.values() {
+-            unsafe { param.update_smoother(wrapper.buffer_config.sample_rate, true) };
++            unsafe { param.update_smoother(buffer_config.sample_rate, true) };
+         }
+ 
+         {
+             let mut plugin = wrapper.plugin.lock();
+             if !plugin.initialize(
+                 &wrapper.audio_io_layout,
+-                &wrapper.buffer_config,
++                &buffer_config,
+                 &mut wrapper.make_init_context(),
+             ) {
+                 return Err(WrapperError::InitializationFailed);
+@@ -505,82 +507,131 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
+         should_terminate: Arc<AtomicBool>,
+         gui_task_sender: channel::Sender<GuiTask>,
+     ) {
+-        self.clone().backend.borrow_mut().run(
+-            move |buffer, aux, transport, input_events, output_events| {
+-                // TODO: This process wrapper should actually be in the backends (since the backends
+-                //       should also not allocate in their audio callbacks), but that's a bit more
+-                //       error prone
+-                process_wrapper(|| {
+-                    if should_terminate.load(Ordering::SeqCst) {
+-                        return false;
+-                    }
++        // The backend returns when the app closes, and also when another device or driver is chosen
++        // or the one in use goes away. It then comes back here with a new one.
++        let failed = Arc::new(AtomicBool::new(false));
++        loop {
++            self.backend.borrow_mut().run({
++                let this = self.clone();
++                let should_terminate = should_terminate.clone();
++                let gui_task_sender = gui_task_sender.clone();
++                let failed = failed.clone();
++                let sample_rate = self.buffer_config.lock().sample_rate;
++                move |buffer: &mut Buffer,
++                      aux: &mut AuxiliaryBuffers,
++                      transport: Transport,
++                      input_events: &[PluginNoteEvent<P>],
++                      output_events: &mut Vec<PluginNoteEvent<P>>| {
++                    // TODO: This process wrapper should actually be in the backends (since the backends
++                    //       should also not allocate in their audio callbacks), but that's a bit more
++                    //       error prone
++                    process_wrapper(|| {
++                        if should_terminate.load(Ordering::SeqCst) {
++                            return false;
++                        }
+ 
+-                    let sample_rate = self.buffer_config.sample_rate;
+-                    {
+-                        let mut plugin = self.plugin.lock();
+-                        if let ProcessStatus::Error(err) = plugin.process(
+-                            buffer,
+-                            aux,
+-                            &mut self.make_process_context(transport, input_events, output_events),
+-                        ) {
+-                            nih_error!("The plugin returned an error while processing:");
+-                            nih_error!("{}", err);
+-
+-                            let push_successful = gui_task_sender.send(GuiTask::Close).is_ok();
+-                            nih_debug_assert!(
+-                                push_successful,
+-                                "Could not queue window close, the editor will remain open"
+-                            );
++                        {
++                            let mut plugin = this.plugin.lock();
++                            if let ProcessStatus::Error(err) = plugin.process(
++                                buffer,
++                                aux,
++                                &mut this.make_process_context(
++                                    transport,
++                                    input_events,
++                                    output_events,
++                                ),
++                            ) {
++                                nih_error!("The plugin returned an error while processing:");
++                                nih_error!("{}", err);
++
++                                let push_successful = gui_task_sender.send(GuiTask::Close).is_ok();
++                                nih_debug_assert!(
++                                    push_successful,
++                                    "Could not queue window close, the editor will remain open"
++                                );
++
++                                failed.store(true, Ordering::SeqCst);
++                                return false;
++                            }
++                        }
+ 
+-                            return false;
++                        // Any output note events are now in a vector that can be processed by the
++                        // audio/MIDI backend
++
++                        // We'll always write these events to the first sample, so even when we add note
++                        // output we shouldn't have to think about interleaving events here
++                        while let Some((param_ptr, normalized_value)) =
++                            this.unprocessed_param_changes.pop()
++                        {
++                            if unsafe { param_ptr.set_normalized_value(normalized_value) } {
++                                unsafe { param_ptr.update_smoother(sample_rate, false) };
++                                let task_posted = this.schedule_gui(Task::ParameterValueChanged(
++                                    param_ptr,
++                                    normalized_value,
++                                ));
++                                nih_debug_assert!(
++                                    task_posted,
++                                    "The task queue is full, dropping task..."
++                                );
++                            }
+                         }
+-                    }
+ 
+-                    // Any output note events are now in a vector that can be processed by the
+-                    // audio/MIDI backend
+-
+-                    // We'll always write these events to the first sample, so even when we add note
+-                    // output we shouldn't have to think about interleaving events here
+-                    while let Some((param_ptr, normalized_value)) =
+-                        self.unprocessed_param_changes.pop()
+-                    {
+-                        if unsafe { param_ptr.set_normalized_value(normalized_value) } {
+-                            unsafe { param_ptr.update_smoother(sample_rate, false) };
+-                            let task_posted = self.schedule_gui(Task::ParameterValueChanged(
+-                                param_ptr,
+-                                normalized_value,
+-                            ));
+-                            nih_debug_assert!(
+-                                task_posted,
+-                                "The task queue is full, dropping task..."
+-                            );
++                        // After processing audio, we'll check if the editor has sent us updated plugin
++                        // state.  We'll restore that here on the audio thread to prevent changing the
++                        // values during the process call and also to prevent inconsistent state when
++                        // the host also wants to load plugin state.
++                        // FIXME: Zero capacity channels allocate on receiving, find a better
++                        //        alternative that doesn't do that
++                        let updated_state = permit_alloc(|| this.updated_state_receiver.try_recv());
++                        if let Ok(mut state) = updated_state {
++                            this.set_state_inner(&mut state);
++
++                            // We'll pass the state object back to the GUI thread so deallocation can
++                            // happen there without potentially blocking the audio thread
++                            if let Err(err) = this.updated_state_sender.send(state) {
++                                nih_debug_assert_failure!(
++                                    "Failed to send state object back to GUI thread: {}",
++                                    err
++                                );
++                            };
+                         }
+-                    }
+ 
+-                    // After processing audio, we'll check if the editor has sent us updated plugin
+-                    // state.  We'll restore that here on the audio thread to prevent changing the
+-                    // values during the process call and also to prevent inconsistent state when
+-                    // the host also wants to load plugin state.
+-                    // FIXME: Zero capacity channels allocate on receiving, find a better
+-                    //        alternative that doesn't do that
+-                    let updated_state = permit_alloc(|| self.updated_state_receiver.try_recv());
+-                    if let Ok(mut state) = updated_state {
+-                        self.set_state_inner(&mut state);
+-
+-                        // We'll pass the state object back to the GUI thread so deallocation can
+-                        // happen there without potentially blocking the audio thread
+-                        if let Err(err) = self.updated_state_sender.send(state) {
+-                            nih_debug_assert_failure!(
+-                                "Failed to send state object back to GUI thread: {}",
+-                                err
+-                            );
+-                        };
+-                    }
++                        true
++                    })
++                }
++            });
++            let stop = || should_terminate.load(Ordering::SeqCst) || failed.load(Ordering::SeqCst);
++            if stop() {
++                break;
++            }
++            let Some(sample_rate) = self.backend.borrow_mut().restart(&stop) else {
++                break;
++            };
++            self.change_sample_rate(sample_rate);
++        }
++    }
+ 
+-                    true
+-                })
+-            },
+-        );
++    /// As a DAW does it: the plugin starts again at the new sample rate and keeps its state.
++    fn change_sample_rate(&self, sample_rate: f32) {
++        let buffer_config = {
++            let mut buffer_config = self.buffer_config.lock();
++            if buffer_config.sample_rate == sample_rate {
++                return;
++            }
++            buffer_config.sample_rate = sample_rate;
++            *buffer_config
++        };
++        for param in self.param_id_to_ptr.values() {
++            unsafe { param.update_smoother(sample_rate, true) };
++        }
++        let mut init_context = self.make_init_context();
++        let mut plugin = self.plugin.lock();
++        plugin.deactivate();
++        if plugin.initialize(&self.audio_io_layout, &buffer_config, &mut init_context) {
++            process_wrapper(|| plugin.reset());
++        } else {
++            nih_error!("The plugin did not start again at {sample_rate} Hz");
++        }
+     }
+ 
+     fn make_gui_context(self: Arc<Self>) -> Arc<WrapperGuiContext<P, B>> {
+@@ -628,12 +679,13 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
+         //        supports runtime preset loading. `state::deserialize_object()` normally never
+         //        allocates, but if the plugin has persistent non-parameter data then its
+         //        `deserialize_fields()` implementation may still allocate.
++        let buffer_config = *self.buffer_config.lock();
+         let mut success = permit_alloc(|| unsafe {
+             state::deserialize_object::<P>(
+                 state,
+                 self.params.clone(),
+                 |param_id| self.param_id_to_ptr.get(param_id).copied(),
+-                Some(&self.buffer_config),
++                Some(&buffer_config),
+             )
+         });
+         if !success {
+@@ -649,11 +701,7 @@ impl<P: Plugin, B: Backend<P>> Wrapper<P, B> {
+ 
+             // See above
+             success = permit_alloc(|| {
+-                plugin.initialize(
+-                    &self.audio_io_layout,
+-                    &self.buffer_config,
+-                    &mut init_context,
+-                )
++                plugin.initialize(&self.audio_io_layout, &buffer_config, &mut init_context)
+             });
+             if success {
+                 process_wrapper(|| plugin.reset());

@@ -174,6 +174,27 @@ pub fn apply(l: &mut Looper, m: Loaded) {
     }
 }
 
+/// `Looper::set_sample_rate`, keeping what's recorded at its pitch and speed. When the rate
+/// changes with loops in the looper, they're converted and stopped (and their undo steps go).
+/// Not for the audio thread.
+pub fn set_sample_rate(l: &mut Looper, sr: f64, max_block: usize) {
+    let from = l.sample_rate();
+    if (from - sr).abs() < 0.5 || !l.has_any_loop() {
+        l.set_sample_rate(sr, max_block);
+        return;
+    }
+    let (_, audio) = snapshot(l, "");
+    l.set_sample_rate(sr, max_block);
+    for (t, a) in audio.into_iter().enumerate() {
+        if a.is_empty() {
+            continue;
+        }
+        let a = resample(&a, from, sr);
+        let (beats, settings) = (l.tracks[t].len_beats, l.tracks[t].s.clone());
+        l.install(t, Track::build_chunks(&a), a.len() / 2, beats, settings);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +238,24 @@ mod tests {
         assert_eq!(pieces, t.export());
         assert!(t.chunk(t.chunk_count()).is_none());
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn loops_keep_their_pitch_at_a_new_sample_rate() {
+        let mut l = Looper::new(48000.0, Pool::inline());
+        l.set_sample_rate(48000.0, 512);
+        let tone = |sr: f64, n: usize| -> Vec<f32> {
+            (0..n).flat_map(|i| [((i as f64 / sr * 220.0 * std::f64::consts::TAU).sin() * 0.5) as f32; 2]).collect()
+        };
+        l.tracks[2].s.level = 0.7;
+        let settings = l.tracks[2].s.clone();
+        l.install(2, Track::build_chunks(&tone(48000.0, 96000)), 96000, 4.0, settings);
+        set_sample_rate(&mut l, 44100.0, 1024);
+        assert_eq!(l.sample_rate(), 44100.0);
+        assert_eq!((l.tracks[2].len, l.tracks[2].len_beats, l.tracks[2].s.level), (88200, 4.0, 0.7));
+        assert_eq!(l.tracks[2].state, TState::Stopped);
+        let worst = l.tracks[2].export().iter().zip(tone(44100.0, 88200)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(worst < 0.01, "{worst}");
+        assert!((0..6).filter(|t| *t != 2).all(|t| !l.tracks[t].has_loop()));
     }
 }
