@@ -2509,7 +2509,7 @@ dependencies = [
 [[package]]
 name = "ouroboros-asio"
 version = "0.1.0"
-source = "git+https://github.com/anotherwildo/ouroboros-studio?branch=main#e95295f89cf297abdf61cfcb4469945e9813c4b1"
+source = "git+https://github.com/anotherwildo/ouroboros-studio?branch=main#9dde4497da08c2c8cff1a3290c76d1d3ddfc22b9"
 dependencies = [
  "egui",
  "windows-sys 0.61.2",
